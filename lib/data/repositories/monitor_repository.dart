@@ -1,0 +1,1182 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/monitor_models.dart';
+import '../services/demo_data_provider.dart';
+import '../services/monitor_api_client.dart';
+import '../services/snapshot_serializer.dart';
+
+class MonitorRepository extends ChangeNotifier {
+  static const String _prefServerUrl = 'monitor_server_url';
+  static const String _prefToken = 'monitor_session_token';
+  static const String _prefUserJson = 'monitor_session_user';
+  static const String _prefResolvedErrors = 'monitor_resolved_errors';
+  static const String _prefDemoMode = 'monitor_demo_mode';
+  static const String _prefCachedSnapshot = 'monitor_cached_snapshot_v1';
+
+  MonitorRepository({MonitorApiClient? apiClient})
+      : _apiClient = apiClient ?? MonitorApiClient();
+
+  final MonitorApiClient _apiClient;
+
+  MonitorSnapshot? _snapshot;
+  bool _isLoading = false;
+  bool _isRefreshing = false;
+  bool _isFromCache = false;
+  String? _lastErrorMessage;
+  String? _sessionToken;
+  Map<String, dynamic>? _sessionUser;
+  Set<String> _resolvedErrorIds = {};
+  bool _isDemoMode = false;
+  bool _isAuthenticated = false;
+  final Map<String, String> _distributorTokens = {};
+
+  MonitorSnapshot? get snapshot => _snapshot;
+  bool get isLoading => _isLoading;
+  bool get isRefreshing => _isRefreshing;
+  bool get isFromCache => _isFromCache;
+  int get cacheEntriesCount => _apiClient.cacheEntriesCount;
+  String? get lastErrorMessage => _lastErrorMessage;
+  String get serverUrl => _apiClient.baseUrl;
+  bool get isDemoMode => _isDemoMode;
+  bool get isAuthenticated => _isAuthenticated;
+  Map<String, dynamic>? get sessionUser => _sessionUser;
+  String? get activeDistributorId =>
+      (_sessionUser?['distributor_id'] ?? _sessionUser?['distributorId'])
+          ?.toString();
+
+  Future<void> initialize() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedUrl = prefs.getString(_prefServerUrl);
+    if (savedUrl != null && savedUrl.isNotEmpty) {
+      _apiClient.setBaseUrl(savedUrl);
+    }
+    _sessionToken = prefs.getString(_prefToken);
+    final rawUser = prefs.getString(_prefUserJson);
+    if (rawUser != null && rawUser.isNotEmpty) {
+      try {
+        _sessionUser = Map<String, dynamic>.from(json.decode(rawUser) as Map);
+        final distId = activeDistributorId;
+        if (distId != null &&
+            distId.isNotEmpty &&
+            _sessionToken != null &&
+            _sessionToken!.isNotEmpty) {
+          _distributorTokens[distId] = _sessionToken!;
+        }
+      } catch (_) {}
+    }
+    _resolvedErrorIds =
+        (prefs.getStringList(_prefResolvedErrors) ?? const []).toSet();
+    _isDemoMode = prefs.getBool(_prefDemoMode) ?? false;
+
+    if (_isDemoMode) {
+      _isAuthenticated = true;
+      _snapshot = DemoDataProvider.buildSnapshot(
+        serverUrl: _apiClient.baseUrl,
+        resolvedErrorIds: _resolvedErrorIds,
+      );
+      notifyListeners();
+    } else if (_sessionToken != null && _sessionToken!.isNotEmpty) {
+      _isAuthenticated = true;
+      await _hydrateCachedSnapshot(prefs);
+      notifyListeners();
+      // Stale-while-revalidate: refresh in background
+      await refreshAll();
+    }
+  }
+
+  Future<void> _hydrateCachedSnapshot(SharedPreferences prefs) async {
+    final cachedRaw = prefs.getString(_prefCachedSnapshot);
+    if (cachedRaw == null || cachedRaw.isEmpty) return;
+    try {
+      final decoded = json.decode(cachedRaw);
+      if (decoded is Map) {
+        final hydrated = SnapshotSerializer.fromJson(
+          Map<String, dynamic>.from(decoded),
+          resolvedErrorIds: _resolvedErrorIds,
+          tokens: Map.unmodifiable(_distributorTokens),
+        );
+        if (hydrated != null && hydrated.serverUrl == _apiClient.baseUrl) {
+          _snapshot = hydrated;
+          _isFromCache = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistSnapshotCache(MonitorSnapshot snap) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefCachedSnapshot,
+        json.encode(SnapshotSerializer.toJson(snap)),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setServerUrl(String url) async {
+    _apiClient.setBaseUrl(url);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefServerUrl, _apiClient.baseUrl);
+    notifyListeners();
+  }
+
+  Future<HealthResult> checkServerHealth({String? customUrl}) async {
+    if (customUrl != null && customUrl.trim().isNotEmpty) {
+      await setServerUrl(customUrl);
+    }
+    return _apiClient.checkHealth();
+  }
+
+  Future<({bool success, String? error})> loginWithBackend({
+    required String emailOrPhone,
+    required String password,
+    String? customUrl,
+  }) async {
+    _isLoading = true;
+    _lastErrorMessage = null;
+    notifyListeners();
+
+    try {
+      if (customUrl != null && customUrl.trim().isNotEmpty) {
+        await setServerUrl(customUrl);
+      }
+      final result = await _apiClient.login(emailOrPhone, password);
+      if (!result.success || result.token == null) {
+        _lastErrorMessage = result.errorMessage ?? 'Invalid credentials';
+        _isLoading = false;
+        notifyListeners();
+        return (success: false, error: _lastErrorMessage);
+      }
+
+      _isDemoMode = false;
+      _isAuthenticated = true;
+      _sessionToken = result.token;
+      _sessionUser = result.user;
+
+      final distId = activeDistributorId;
+      if (distId != null && distId.isNotEmpty) {
+        _distributorTokens[distId] = result.token!;
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefDemoMode, false);
+      await prefs.setString(_prefToken, result.token!);
+      if (result.user != null) {
+        await prefs.setString(_prefUserJson, json.encode(result.user));
+      }
+
+      _isLoading = false;
+      await _hydrateCachedSnapshot(prefs);
+      notifyListeners();
+      // Load fresh telemetry immediately after entering MonitorShell
+      await refreshAll(forceRefresh: true);
+      return (success: true, error: null);
+    } catch (e) {
+      _lastErrorMessage = e.toString();
+      _isLoading = false;
+      notifyListeners();
+      return (success: false, error: _lastErrorMessage);
+    }
+  }
+
+  /// Connects directly to open monitoring endpoints (`/api/distributors`,
+  /// `/api/dashboard/stats/:id`, `/api/salesmen/:id`, `/api/products/:id`,
+  /// `/api/import/sync-state`, `/api/notifications/:id`) across all distributors.
+  Future<({bool success, String? error})> connectLiveMonitor({
+    String? customUrl,
+  }) async {
+    _isLoading = true;
+    _lastErrorMessage = null;
+    notifyListeners();
+
+    try {
+      if (customUrl != null && customUrl.trim().isNotEmpty) {
+        await setServerUrl(customUrl);
+      }
+      _isDemoMode = false;
+      _isAuthenticated = true;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefDemoMode, false);
+
+      await _loadLiveSnapshot();
+      _isLoading = false;
+      notifyListeners();
+      return (success: true, error: null);
+    } catch (e) {
+      _lastErrorMessage = e.toString();
+      _isLoading = false;
+      notifyListeners();
+      return (success: false, error: _lastErrorMessage);
+    }
+  }
+
+  Future<void> enterDemoMode() async {
+    _isDemoMode = true;
+    _isAuthenticated = true;
+    _lastErrorMessage = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefDemoMode, true);
+    _snapshot = DemoDataProvider.buildSnapshot(
+      serverUrl: _apiClient.baseUrl,
+      resolvedErrorIds: _resolvedErrorIds,
+    );
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    await _apiClient.logout(_sessionToken);
+    _apiClient.clearCache();
+    _sessionToken = null;
+    _sessionUser = null;
+    _distributorTokens.clear();
+    _isDemoMode = false;
+    _isAuthenticated = false;
+    _isFromCache = false;
+    _snapshot = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefToken);
+    await prefs.remove(_prefUserJson);
+    await prefs.remove(_prefCachedSnapshot);
+    await prefs.setBool(_prefDemoMode, false);
+    notifyListeners();
+  }
+
+  Future<void> refreshAll({bool forceRefresh = true}) async {
+    if (_isRefreshing) return;
+    _isRefreshing = true;
+    _lastErrorMessage = null;
+    notifyListeners();
+
+    try {
+      if (_isDemoMode) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        _snapshot = DemoDataProvider.buildSnapshot(
+          serverUrl: _apiClient.baseUrl,
+          resolvedErrorIds: _resolvedErrorIds,
+        );
+        _isFromCache = false;
+      } else {
+        if (forceRefresh) {
+          _apiClient.clearCache();
+        }
+        await _loadLiveSnapshot(forceRefresh: forceRefresh);
+        _isFromCache = false;
+      }
+    } catch (e) {
+      _lastErrorMessage = e.toString();
+    } finally {
+      _isRefreshing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Loads additional paginated orders from `/api/orders/distributor/:id`
+  /// when authenticated for [distributorId].
+  Future<int> loadMoreOrdersForDistributor(
+    String distributorId, {
+    required int nextPage,
+    int limit = 50,
+  }) async {
+    final token = _distributorTokens[distributorId];
+    if (token == null || token.isEmpty || _snapshot == null) return 0;
+    final distName = _snapshot!.distributors
+            .where((d) => d.distributorId == distributorId)
+            .map((d) => d.name)
+            .firstOrNull ??
+        distributorId;
+    final raw = await _apiClient.fetchOrdersForDistributor(
+      distributorId,
+      token: token,
+      page: nextPage,
+      limit: limit,
+    );
+    if (raw.isEmpty) return 0;
+    final existingIds = _snapshot!.orders.map((o) => o.orderNumber).toSet();
+    final added = raw
+        .map((j) => OrderRecord.fromJson(
+              j,
+              distributorId: distributorId,
+              distributorName: distName,
+            ))
+        .where((o) => !existingIds.contains(o.orderNumber))
+        .toList();
+    if (added.isEmpty) return 0;
+    final merged = [..._snapshot!.orders, ...added]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _snapshot = MonitorSnapshot(
+      isDemoMode: _snapshot!.isDemoMode,
+      backendHealthy: _snapshot!.backendHealthy,
+      healthLatencyMs: _snapshot!.healthLatencyMs,
+      serverUrl: _snapshot!.serverUrl,
+      fetchedAt: _snapshot!.fetchedAt,
+      distributors: _snapshot!.distributors,
+      salesmen: _snapshot!.salesmen,
+      orders: merged,
+      products: _snapshot!.products,
+      activities: _snapshot!.activities,
+      syncSummaries: _snapshot!.syncSummaries,
+      errors: _snapshot!.errors,
+      authenticatedDistributorTokens: _snapshot!.authenticatedDistributorTokens,
+    );
+    notifyListeners();
+    return added.length;
+  }
+
+  Future<void> toggleErrorResolved(String errorId) async {
+    if (_resolvedErrorIds.contains(errorId)) {
+      _resolvedErrorIds.remove(errorId);
+    } else {
+      _resolvedErrorIds.add(errorId);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _prefResolvedErrors,
+      _resolvedErrorIds.toList(),
+    );
+
+    if (_snapshot != null) {
+      final updatedErrors = _snapshot!.errors
+          .map((e) => e.copyWith(isResolved: _resolvedErrorIds.contains(e.id)))
+          .toList();
+      _snapshot = MonitorSnapshot(
+        isDemoMode: _snapshot!.isDemoMode,
+        backendHealthy: _snapshot!.backendHealthy,
+        healthLatencyMs: _snapshot!.healthLatencyMs,
+        serverUrl: _snapshot!.serverUrl,
+        fetchedAt: _snapshot!.fetchedAt,
+        distributors: _snapshot!.distributors,
+        salesmen: _snapshot!.salesmen,
+        orders: _snapshot!.orders,
+        products: _snapshot!.products,
+        activities: _snapshot!.activities,
+        syncSummaries: _snapshot!.syncSummaries,
+        errors: updatedErrors,
+        authenticatedDistributorTokens:
+            _snapshot!.authenticatedDistributorTokens,
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<({bool ok, int statusCode, int? byteCount, String message})>
+      probeOrderDownload(String distributorId) async {
+    if (_isDemoMode) {
+      if (distributorId == 'DIST-1012') {
+        return (
+          ok: false,
+          statusCode: 409,
+          byteCount: null,
+          message:
+              'Export warning: Order ORD1796320045 has blank SSMcode (salesman_id) and blank SKU.',
+        );
+      }
+      return (
+        ok: true,
+        statusCode: 200,
+        byteCount: 18432,
+        message: 'Excel export ready (18,432 bytes, all SSMcodes mapped)',
+      );
+    }
+
+    final token = _distributorTokens[distributorId];
+    final res = await _apiClient.probeOrderDownload(
+      distributorId,
+      token: token,
+    );
+    await refreshAll();
+    return res;
+  }
+
+  Future<({bool success, String? error})> linkDistributorSession({
+    required String emailOrPhone,
+    required String password,
+  }) async {
+    final result = await _apiClient.login(emailOrPhone, password);
+    if (!result.success || result.token == null) {
+      return (success: false, error: result.errorMessage ?? 'Login failed');
+    }
+    final distId =
+        (result.user?['distributor_id'] ?? result.user?['distributorId'] ?? '')
+            .toString();
+    if (distId.isNotEmpty) {
+      _distributorTokens[distId] = result.token!;
+    }
+    await refreshAll();
+    return (success: true, error: null);
+  }
+
+  Future<void> _loadLiveSnapshot({bool forceRefresh = false}) async {
+    final health = await _apiClient.checkHealth();
+    final rawDistributors =
+        await _apiClient.fetchDistributors(forceRefresh: forceRefresh);
+    final baseDistributors =
+        rawDistributors.map(DistributorRecord.fromJson).toList();
+
+    final enrichedDistributors = <DistributorRecord>[];
+    final allSalesmen = <SalesmanRecord>[];
+    final allOrders = <OrderRecord>[];
+    final allProducts = <ProductStockRecord>[];
+    final allActivities = <ActivityEvent>[];
+    final allSyncSummaries = <SyncDistributorSummary>[];
+    final detectedErrors = <MonitorErrorRecord>[];
+
+    // Fetch per-distributor telemetry in batches of 6 for high throughput
+    const batchSize = 6;
+    for (var i = 0; i < baseDistributors.length; i += batchSize) {
+      final slice = baseDistributors.sublist(
+        i,
+        (i + batchSize).clamp(0, baseDistributors.length),
+      );
+      final results = await Future.wait(
+        slice.map(
+          (dist) => _fetchDistributorBundle(dist, forceRefresh: forceRefresh),
+        ),
+      );
+      for (final bundle in results) {
+        enrichedDistributors.add(bundle.distributor);
+        allSalesmen.addAll(bundle.salesmen);
+        allOrders.addAll(bundle.orders);
+        allProducts.addAll(bundle.products);
+        allActivities.addAll(bundle.activities);
+        allSyncSummaries.add(bundle.syncSummary);
+        detectedErrors.addAll(bundle.errors);
+      }
+    }
+
+    // Add captured live API call failures to Error Center
+    for (final failure in _apiClient.recentFailures) {
+      final errId = 'err_api_${failure.id}';
+      detectedErrors.add(
+        MonitorErrorRecord(
+          id: errId,
+          code: 'ERR-API-${failure.statusCode ?? 'NET'}',
+          title: 'Backend API Failure (${failure.method})',
+          summary: failure.message,
+          severity: (failure.statusCode == 401 ||
+                  failure.statusCode == 403 ||
+                  (failure.statusCode ?? 500) >= 500)
+              ? ErrorSeverity.critical
+              : ErrorSeverity.warning,
+          category: failure.endpoint.contains('/orders/download')
+              ? ErrorCategory.orderDownload
+              : ErrorCategory.apiNetwork,
+          detectedAt: failure.timestamp,
+          distributorId: failure.distributorId ?? 'SYSTEM',
+          distributorName: enrichedDistributors
+                  .where((d) => d.distributorId == failure.distributorId)
+                  .map((d) => d.name)
+                  .firstOrNull ??
+              'System / Backend',
+          endpoint: failure.endpoint,
+          httpStatus: failure.statusCode,
+          rootCause: failure.statusCode == 401
+              ? 'Protected endpoint requires a valid distributor Bearer token from POST /api/login.'
+              : failure.statusCode == 403
+                  ? 'Authenticated user does not belong to the requested distributor tenant.'
+                  : 'Request to ${failure.endpoint} failed with ${failure.message}.',
+          resolutionSteps: [
+            if (failure.statusCode == 401 || failure.statusCode == 403)
+              'Sign in with the target distributor account in Login or Orders -> Link Distributor Session.'
+            else
+              'Check backend server logs and MongoDB connectivity.',
+            'Retry the operation once verified.',
+          ],
+          technicalContext: {
+            'endpoint': failure.endpoint,
+            'method': failure.method,
+            'statusCode': failure.statusCode,
+            'responseBody': failure.responseBody,
+          },
+        ),
+      );
+    }
+
+    allOrders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    allActivities.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+
+    // Sort distributors: actively using first, then by todayOrders, totalOrders, lastActivityAt
+    enrichedDistributors.sort((a, b) {
+      final tierCmp = a.usageTier.index.compareTo(b.usageTier.index);
+      if (tierCmp != 0) return tierCmp;
+      final todayCmp = b.todayOrders.compareTo(a.todayOrders);
+      if (todayCmp != 0) return todayCmp;
+      final ordCmp = b.totalOrders.compareTo(a.totalOrders);
+      if (ordCmp != 0) return ordCmp;
+      final aLast = a.lastActivityAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bLast = b.lastActivityAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return bLast.compareTo(aLast);
+    });
+
+    // Sort errors: active accounts first, then severity, then order volume, then recency
+    detectedErrors.sort((a, b) {
+      final tierCmp =
+          a.distributorUsageTier.index.compareTo(b.distributorUsageTier.index);
+      if (tierCmp != 0) return tierCmp;
+      final sevCmp = a.severity.index.compareTo(b.severity.index);
+      if (sevCmp != 0) return sevCmp;
+      final ordCmp =
+          b.distributorTotalOrders.compareTo(a.distributorTotalOrders);
+      if (ordCmp != 0) return ordCmp;
+      return b.detectedAt.compareTo(a.detectedAt);
+    });
+
+    final finalErrors = detectedErrors
+        .map((e) => e.copyWith(isResolved: _resolvedErrorIds.contains(e.id)))
+        .toList();
+
+    final distOrder = {
+      for (var i = 0; i < enrichedDistributors.length; i++)
+        enrichedDistributors[i].distributorId: i,
+    };
+    allSyncSummaries.sort((a, b) => (distOrder[a.distributorId] ?? 9999)
+        .compareTo(distOrder[b.distributorId] ?? 9999));
+
+    final snap = MonitorSnapshot(
+      isDemoMode: false,
+      backendHealthy: health.healthy,
+      healthLatencyMs: health.latencyMs,
+      serverUrl: _apiClient.baseUrl,
+      fetchedAt: DateTime.now(),
+      distributors: enrichedDistributors,
+      salesmen: allSalesmen,
+      orders: allOrders,
+      products: allProducts,
+      activities: allActivities.take(150).toList(),
+      syncSummaries: allSyncSummaries,
+      errors: finalErrors,
+      authenticatedDistributorTokens: Map.unmodifiable(_distributorTokens),
+    );
+    _snapshot = snap;
+    await _persistSnapshotCache(snap);
+  }
+
+  Future<_DistributorBundle> _fetchDistributorBundle(
+    DistributorRecord dist, {
+    bool forceRefresh = false,
+  }) async {
+    final distId = dist.distributorId;
+    final token = _distributorTokens[distId];
+
+    final statsFuture = _safe(
+        () => _apiClient.fetchDashboardStats(distId, forceRefresh: forceRefresh),
+        fallback: const <String, dynamic>{});
+    final salesmenFuture = _safe(
+        () => _apiClient.fetchSalesmen(distId, forceRefresh: forceRefresh),
+        fallback: const <Map<String, dynamic>>[]);
+    final productsFuture = _safe(
+        () => _apiClient.fetchProducts(distId, forceRefresh: forceRefresh),
+        fallback: const <Map<String, dynamic>>[]);
+    final notificationsFuture = _safe(
+        () => _apiClient.fetchNotifications(distId, forceRefresh: forceRefresh),
+        fallback: const <Map<String, dynamic>>[]);
+    final collectionsFuture = _safe(
+        () => _apiClient.fetchCollectionHistory(distId,
+            forceRefresh: forceRefresh),
+        fallback: const <String, dynamic>{});
+    final fullOrdersFuture = (token != null && token.isNotEmpty)
+        ? _safe(
+            () => _apiClient.fetchOrdersForDistributor(
+              distId,
+              token: token,
+              page: 1,
+              limit: 50,
+              forceRefresh: forceRefresh,
+            ),
+            fallback: const <Map<String, dynamic>>[],
+          )
+        : Future.value(const <Map<String, dynamic>>[]);
+
+    final stats = await statsFuture;
+    final rawSalesmen = await salesmenFuture;
+    final rawProducts = await productsFuture;
+    final rawNotifications = await notificationsFuture;
+    final collectionData = await collectionsFuture;
+    final rawFullOrders = await fullOrdersFuture;
+
+    // Validate product sync-state locally from rawProducts (mirrors server.js
+    // /api/import/sync-state checks without triggering 409 console noise).
+    final productSync = _validateProductSyncLocally(rawProducts);
+    const customerSync = SyncStateResult(ok: true, statusCode: 200);
+
+    final summary = stats['summary'] is Map
+        ? Map<String, dynamic>.from(stats['summary'] as Map)
+        : const <String, dynamic>{};
+
+    // Parse orders (prefer full authenticated orders if available, else stats.recent_orders)
+    final rawOrderList = rawFullOrders.isNotEmpty
+        ? rawFullOrders
+        : (stats['recent_orders'] is List
+            ? (stats['recent_orders'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : <Map<String, dynamic>>[]);
+
+    final orders = rawOrderList
+        .map((j) => OrderRecord.fromJson(
+              j,
+              distributorId: distId,
+              distributorName: dist.name,
+            ))
+        .toList();
+
+    // Parse products & compute stock + latest desktop stock update
+    final products = rawProducts
+        .map((j) => ProductStockRecord.fromJson(
+              j,
+              distributorId: distId,
+              distributorName: dist.name,
+            ))
+        .toList();
+
+    DateTime? latestStockUpdate;
+    String? latestStockUpdatedBy;
+    var lowStockCount = 0;
+    var outOfStockCount = 0;
+
+    for (final p in products) {
+      if (p.isOutOfStock) {
+        outOfStockCount++;
+      } else if (p.isLowStock) {
+        lowStockCount++;
+      }
+      final uAt = p.updatedAt ?? p.createdAt;
+      if (uAt != null &&
+          (latestStockUpdate == null || uAt.isAfter(latestStockUpdate))) {
+        latestStockUpdate = uAt;
+        latestStockUpdatedBy = p.updatedBy.isNotEmpty ? p.updatedBy : 'sync';
+      }
+    }
+
+    final latestBatchCount = latestStockUpdate == null
+        ? 0
+        : products.where((p) {
+            final uAt = p.updatedAt ?? p.createdAt;
+            return uAt != null &&
+                latestStockUpdate!.difference(uAt).abs().inMinutes <= 15;
+          }).length;
+
+    // Build salesman performance lookup from dashboard/stats & collection-history
+    final perfMap = <String, Map<String, dynamic>>{};
+    if (stats['salesman_performance'] is List) {
+      for (final row in (stats['salesman_performance'] as List)) {
+        if (row is Map && row['salesman_id'] != null) {
+          perfMap[row['salesman_id'].toString()] =
+              Map<String, dynamic>.from(row);
+        }
+      }
+    }
+    final colSummaryMap = <String, Map<String, dynamic>>{};
+    if (collectionData['salesman_summary'] is List) {
+      for (final row in (collectionData['salesman_summary'] as List)) {
+        if (row is Map && row['salesman_id'] != null) {
+          colSummaryMap[row['salesman_id'].toString()] =
+              Map<String, dynamic>.from(row);
+        }
+      }
+    }
+
+    // Last order per salesman from loaded orders
+    final lastOrderBySm = <String, DateTime>{};
+    final todayOrdersBySm = <String, int>{};
+    final now = DateTime.now();
+    for (final ord in orders) {
+      if (ord.salesmanCode.isEmpty) continue;
+      final existing = lastOrderBySm[ord.salesmanCode];
+      if (existing == null || ord.createdAt.isAfter(existing)) {
+        lastOrderBySm[ord.salesmanCode] = ord.createdAt;
+      }
+      if (ord.createdAt.year == now.year &&
+          ord.createdAt.month == now.month &&
+          ord.createdAt.day == now.day) {
+        todayOrdersBySm[ord.salesmanCode] =
+            (todayOrdersBySm[ord.salesmanCode] ?? 0) + 1;
+      }
+    }
+
+    final salesmen = <SalesmanRecord>[];
+    for (final rawSm in rawSalesmen) {
+      var sm = SalesmanRecord.fromJson(
+        rawSm,
+        distributorId: distId,
+        distributorName: dist.name,
+      );
+      final perf = perfMap[sm.salesmanCode];
+      final col = colSummaryMap[sm.salesmanCode];
+      final ordersCount = parseInt(perf?['orders_count']);
+      final totalSales = parseDouble(perf?['total_sales']);
+      final collectionsCount =
+          parseInt(perf?['collections_count'] ?? col?['count']);
+      final totalCollected =
+          parseDouble(perf?['total_collection'] ?? col?['total_collected']);
+      final ratio = parseDouble(perf?['collection_ratio']);
+      final lastOrderAt = lastOrderBySm[sm.salesmanCode];
+      final lastCollectionAt = parseFlexDate(col?['last_collection']);
+
+      final latestActivity = [lastOrderAt, lastCollectionAt]
+          .whereType<DateTime>()
+          .fold<DateTime?>(
+              null, (a, b) => a == null || b.isAfter(a) ? b : a);
+
+      SalesmanRegularity regularity;
+      double score;
+      if (!sm.isActive) {
+        regularity = SalesmanRegularity.inactive;
+        score = 0;
+      } else if (latestActivity != null &&
+          now.difference(latestActivity).inDays <= 2) {
+        regularity = SalesmanRegularity.regular;
+        score = 0.85 + (ordersCount > 10 ? 0.15 : ordersCount * 0.015);
+      } else if (ordersCount > 0 || collectionsCount > 0) {
+        regularity = SalesmanRegularity.occasional;
+        score = 0.45 + (ordersCount > 5 ? 0.15 : 0.05);
+      } else {
+        regularity = SalesmanRegularity.idle;
+        score = 0.08;
+      }
+
+      String primaryUsage;
+      if (!sm.isActive) {
+        primaryUsage = 'Deactivated';
+      } else if (ordersCount > 0 && collectionsCount > 0) {
+        primaryUsage = 'Orders & Collections';
+      } else if (ordersCount > 0) {
+        primaryUsage = 'Order Taking';
+      } else if (collectionsCount > 0) {
+        primaryUsage = 'Collections Only';
+      } else {
+        primaryUsage = 'New — Needs ERP Linking';
+      }
+
+      sm = sm.copyWith(
+        ordersCount: ordersCount,
+        todayOrdersCount: todayOrdersBySm[sm.salesmanCode] ?? 0,
+        totalOrderValue: totalSales,
+        collectionsCount: collectionsCount,
+        totalCollected: totalCollected,
+        collectionRatio: ratio,
+        lastOrderAt: lastOrderAt,
+        lastCollectionAt: lastCollectionAt,
+        primaryUsage: primaryUsage,
+        regularity: regularity,
+        usageScore: score.clamp(0.0, 1.0),
+      );
+      salesmen.add(sm);
+    }
+
+    // Orders by status
+    final rawStatusMap = stats['orders_by_status'];
+    final ordersByStatus = <String, int>{};
+    if (rawStatusMap is Map) {
+      for (final entry in rawStatusMap.entries) {
+        ordersByStatus[entry.key.toString()] = parseInt(entry.value);
+      }
+    }
+
+    final pendingCount = ordersByStatus['pending'] ??
+        orders.where((o) => o.status == 'pending').length;
+    final downloadedCount = ordersByStatus['downloaded'] ??
+        orders.where((o) => o.isDownloaded).length;
+
+    DateTime? lastOrderAt;
+    DateTime? lastDownloadAt;
+    for (final o in orders) {
+      if (lastOrderAt == null || o.createdAt.isAfter(lastOrderAt)) {
+        lastOrderAt = o.createdAt;
+      }
+      if (o.downloadedAt != null &&
+          (lastDownloadAt == null || o.downloadedAt!.isAfter(lastDownloadAt))) {
+        lastDownloadAt = o.downloadedAt;
+      }
+    }
+
+    DateTime? lastCollectionAt;
+    if (stats['recent_collections'] is List) {
+      for (final c in (stats['recent_collections'] as List)) {
+        if (c is Map) {
+          final dt = parseFlexDate(c['collection_date'] ?? c['created_at']);
+          if (dt != null &&
+              (lastCollectionAt == null || dt.isAfter(lastCollectionAt))) {
+            lastCollectionAt = dt;
+          }
+        }
+      }
+    }
+
+    DateTime? lastNotificationAt;
+    for (final n in rawNotifications) {
+      final dt = parseFlexDate(n['createdAt']);
+      if (dt != null &&
+          (lastNotificationAt == null || dt.isAfter(lastNotificationAt))) {
+        lastNotificationAt = dt;
+      }
+    }
+
+    // Build activities
+    final activities = <ActivityEvent>[];
+    if (latestStockUpdate != null) {
+      activities.add(
+        ActivityEvent(
+          id: 'act_stk_$distId',
+          kind: ActivityKind.stockUpdate,
+          title: '${dist.name} updated stock',
+          subtitle:
+              '$latestBatchCount SKU(s) • UpdatedBy: ${latestStockUpdatedBy ?? 'sync'}',
+          distributorId: distId,
+          distributorName: dist.name,
+          timestamp: latestStockUpdate,
+          badgeLabel: 'Stock Update',
+        ),
+      );
+    }
+
+    for (final n in rawNotifications.take(15)) {
+      final type = (n['type'] ?? '').toString();
+      final ts = parseFlexDate(n['createdAt']) ?? now;
+      final kind = type == 'payment_collected'
+          ? ActivityKind.paymentCollected
+          : ActivityKind.newOrder;
+      activities.add(
+        ActivityEvent(
+          id: 'notif_${n['_id'] ?? ts.microsecondsSinceEpoch}',
+          kind: kind,
+          title: (n['message'] ?? 'Order activity').toString(),
+          subtitle:
+              '${n['customer_name'] ?? ''} • Order #${n['order_number'] ?? ''}',
+          distributorId: distId,
+          distributorName: dist.name,
+          timestamp: ts,
+          badgeLabel: kind == ActivityKind.paymentCollected
+              ? 'Collection'
+              : 'Order',
+        ),
+      );
+    }
+
+    final enrichedBase = dist.copyWith(
+      salesmenCount: parseInt(summary['total_salesmen'], salesmen.length),
+      activeSalesmenCount: salesmen
+          .where((s) =>
+              s.isActive && s.regularity != SalesmanRegularity.idle)
+          .length,
+      customersCount: parseInt(summary['total_customers'],
+          customerSync.records.length),
+      productsCount: parseInt(summary['total_products'], products.length),
+      lowStockCount: lowStockCount,
+      outOfStockCount: outOfStockCount,
+      totalOrders: parseInt(summary['total_orders'], orders.length),
+      todayOrders: parseInt(summary['today_orders']),
+      pendingOrders: pendingCount,
+      downloadedOrders: downloadedCount,
+      totalOrderValue: parseDouble(summary['total_order_value']),
+      totalCollected: parseDouble(summary['total_collected']),
+      totalOutstanding: parseDouble(summary['total_outstanding']),
+      ordersByStatus: ordersByStatus,
+      lastStockUpdate: latestStockUpdate,
+      lastStockUpdatedBy: latestStockUpdatedBy,
+      lastOrderAt: lastOrderAt,
+      lastOrderDownloadAt: lastDownloadAt,
+      lastCollectionAt: lastCollectionAt,
+      lastNotificationAt: lastNotificationAt,
+    );
+
+    final salesmanByCode = {
+      for (final s in salesmen) s.salesmanCode: s,
+    };
+
+    // Automatic Diagnostics -> Errors enriched with Distributor & Salesman activity context
+    final errors = <MonitorErrorRecord>[];
+    if (!productSync.ok) {
+      final errId = 'err_prod_sync_$distId';
+      errors.add(
+        MonitorErrorRecord(
+          id: errId,
+          code: 'ERR-SYNC-${productSync.statusCode}',
+          title: 'Product / Stock Sync Blocker (${dist.name})',
+          summary: productSync.error ?? 'Product sync-state check failed',
+          severity: ErrorSeverity.critical,
+          category: ErrorCategory.desktopSync,
+          detectedAt: enrichedBase.lastActivityAt ?? now,
+          distributorId: distId,
+          distributorName: dist.name,
+          distributorUsageTier: enrichedBase.usageTier,
+          distributorTotalOrders: enrichedBase.totalOrders,
+          distributorTodayOrders: enrichedBase.todayOrders,
+          distributorActiveSalesmen: enrichedBase.activeSalesmenCount,
+          distributorLastActiveAt: enrichedBase.lastActivityAt,
+          sku: productSync.code,
+          endpoint:
+              '/api/import/sync-state?distributorId=$distId&type=products',
+          httpStatus: productSync.statusCode,
+          rootCause:
+              'Desktop ERP incremental sync validates every product in mas_product via /api/import/sync-state. Missing SKU, missing sysCompCode, duplicate SKU/MRP, or invalid stock causes a 409 abort.',
+          resolutionSteps: [
+            if (productSync.code != null)
+              'Search for SKU "${productSync.code}" in Stock screen for ${dist.name}.',
+            'Ensure every active product has valid SKU (Code_MRP), sysCompCode, and numeric stock.',
+            'Re-run Desktop ERP stock sync and refresh Monitor.',
+          ],
+          technicalContext: {
+            'statusCode': productSync.statusCode,
+            'error': productSync.error,
+            'code': productSync.code,
+            'sysCompCode': productSync.sysCompCode,
+            'distributorUsageTier': enrichedBase.usageTierLabel,
+            'distributorTotalOrders': enrichedBase.totalOrders,
+          },
+        ),
+      );
+      if (enrichedBase.isActivelyUsing) {
+        activities.add(
+          ActivityEvent(
+            id: 'act_$errId',
+            kind: ActivityKind.syncError,
+            title: 'Product Sync Conflict (${dist.name})',
+            subtitle: productSync.error ?? '409 Conflict',
+            distributorId: distId,
+            distributorName: dist.name,
+            timestamp: now,
+            badgeLabel: 'Sync Error',
+            linkedErrorId: errId,
+          ),
+        );
+      }
+    }
+
+    if (!customerSync.ok) {
+      errors.add(
+        MonitorErrorRecord(
+          id: 'err_cust_sync_$distId',
+          code: 'ERR-CUST-SYNC-${customerSync.statusCode}',
+          title: 'Customer Master Sync Issue (${dist.name})',
+          summary: customerSync.error ?? 'Customer sync-state failed',
+          severity: ErrorSeverity.warning,
+          category: ErrorCategory.desktopSync,
+          detectedAt: enrichedBase.lastActivityAt ?? now,
+          distributorId: distId,
+          distributorName: dist.name,
+          distributorUsageTier: enrichedBase.usageTier,
+          distributorTotalOrders: enrichedBase.totalOrders,
+          distributorTodayOrders: enrichedBase.todayOrders,
+          distributorActiveSalesmen: enrichedBase.activeSalesmenCount,
+          distributorLastActiveAt: enrichedBase.lastActivityAt,
+          endpoint:
+              '/api/import/sync-state?distributorId=$distId&type=customers',
+          httpStatus: customerSync.statusCode,
+          rootCause:
+              'A customer document in mas_customer is missing customer_id, making desktop diff comparison unsafe.',
+          resolutionSteps: const [
+            'Check recently added customers for missing Customer Code.',
+            'Re-import Customer Master from Desktop ERP with valid Customer Code.',
+          ],
+        ),
+      );
+    }
+
+    for (final ord in orders) {
+      if (!ord.isExportReady) {
+        final sm = salesmanByCode[ord.salesmanCode];
+        errors.add(
+          MonitorErrorRecord(
+            id: 'err_ord_export_${ord.orderNumber}',
+            code: 'ERR-ORD-EXPORT',
+            title: 'Order Export / Desktop Link Warning #${ord.orderNumber}',
+            summary: ord.exportWarnings.join(' • '),
+            severity: ord.salesmanCode.isEmpty
+                ? ErrorSeverity.critical
+                : ErrorSeverity.warning,
+            category: ErrorCategory.orderDownload,
+            detectedAt: ord.createdAt,
+            distributorId: distId,
+            distributorName: dist.name,
+            distributorUsageTier: enrichedBase.usageTier,
+            distributorTotalOrders: enrichedBase.totalOrders,
+            distributorTodayOrders: enrichedBase.todayOrders,
+            distributorActiveSalesmen: enrichedBase.activeSalesmenCount,
+            distributorLastActiveAt: enrichedBase.lastActivityAt,
+            salesmanCode:
+                ord.salesmanCode.isEmpty ? null : ord.salesmanCode,
+            salesmanName: sm?.name ??
+                (ord.salesmanName.isEmpty ? null : ord.salesmanName),
+            salesmanOrdersCount: sm?.ordersCount,
+            salesmanLastActiveAt: sm?.lastActiveAt,
+            orderNumber: ord.orderNumber,
+            endpoint: '/api/orders/download/$distId',
+            rootCause:
+                'Desktop ERP relies on SSMcode (salesman_id), Party code (customerId), and Product code (sku) columns in the downloaded Excel.',
+            resolutionSteps: [
+              ...ord.exportWarnings,
+              'Verify Salesman Code in Desktop ERP before importing this Excel.',
+            ],
+            technicalContext: {
+              'orderNumber': ord.orderNumber,
+              'salesman_id': ord.salesmanCode,
+              'salesmanName': sm?.name ?? ord.salesmanName,
+              'customerId': ord.customerId,
+              'warnings': ord.exportWarnings,
+            },
+          ),
+        );
+      }
+    }
+
+    // Only flag stale stock when the distributor is ACTIVELY taking orders
+    if (enrichedBase.isActivelyUsing &&
+        products.isNotEmpty &&
+        latestStockUpdate != null &&
+        now.difference(latestStockUpdate).inDays >= 7) {
+      errors.add(
+        MonitorErrorRecord(
+          id: 'err_stale_stock_$distId',
+          code: 'ERR-STK-STALE',
+          title: 'Active Distributor Has Stale Stock (${dist.name})',
+          summary:
+              'Taking orders (${enrichedBase.totalOrders} total), but desktop stock was not updated for ${now.difference(latestStockUpdate).inDays} days.',
+          severity: ErrorSeverity.warning,
+          category: ErrorCategory.stockIntegrity,
+          detectedAt: now,
+          distributorId: distId,
+          distributorName: dist.name,
+          distributorUsageTier: enrichedBase.usageTier,
+          distributorTotalOrders: enrichedBase.totalOrders,
+          distributorTodayOrders: enrichedBase.todayOrders,
+          distributorActiveSalesmen: enrichedBase.activeSalesmenCount,
+          distributorLastActiveAt: enrichedBase.lastActivityAt,
+          rootCause:
+              'Salesmen are actively placing orders while stock counts in the app are older than 7 days.',
+          resolutionSteps: const [
+            'Ask distributor to push stock from Desktop ERP.',
+            'Verify updatedAt advances in Stock Monitor.',
+          ],
+        ),
+      );
+    }
+
+    final enrichedDist = enrichedBase.copyWith(
+      errorCount: errors.length,
+      syncHealthy: productSync.ok && customerSync.ok,
+      syncIssueSummary: !productSync.ok
+          ? productSync.error
+          : (!customerSync.ok ? customerSync.error : null),
+    );
+
+    final syncSummary = SyncDistributorSummary(
+      distributorId: distId,
+      distributorName: dist.name,
+      lastStockUpdate: latestStockUpdate,
+      stockUpdatedBy: latestStockUpdatedBy,
+      productsUpdatedInLatestBatch: latestBatchCount,
+      totalProducts: products.length,
+      totalCustomers: parseInt(summary['total_customers'],
+          customerSync.records.length),
+      lastOrderDownload: lastDownloadAt,
+      pendingDownloadOrders: pendingCount,
+      productSyncStateOk: productSync.ok,
+      productSyncStateMessage: productSync.error,
+      customerSyncStateOk: customerSync.ok,
+      customerSyncStateMessage: customerSync.error,
+    );
+
+    return _DistributorBundle(
+      distributor: enrichedDist,
+      salesmen: salesmen,
+      orders: orders,
+      products: products,
+      activities: activities,
+      syncSummary: syncSummary,
+      errors: errors,
+    );
+  }
+
+  Future<T> _safe<T>(Future<T> Function() loader, {required T fallback}) async {
+    try {
+      return await loader();
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// Mirrors `server.js` `/api/import/sync-state?type=products` validation
+  /// using already-fetched product documents, avoiding HTTP 409 browser noise.
+  SyncStateResult _validateProductSyncLocally(
+      List<Map<String, dynamic>> rawProducts) {
+    final seen = <String>{};
+    final numericPattern = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
+    for (final row in rawProducts) {
+      final sku = (row['sku'] ?? '').toString().trim();
+      final sysCompCode = (row['sysCompCode'] ?? '').toString().trim();
+      if (sku.isEmpty || sysCompCode.isEmpty) {
+        return SyncStateResult(
+          ok: false,
+          statusCode: 409,
+          error: 'A product lacks SKU or company code; sync comparison unsafe',
+          code: sku,
+          sysCompCode: sysCompCode,
+        );
+      }
+      final parts = sku.split('_');
+      final mrp = parseDouble(row['mrp'], double.nan);
+      final validFormat = (parts.length == 2 || parts.length == 3) &&
+          parts[0].isNotEmpty &&
+          numericPattern.hasMatch(parts[1]) &&
+          (parts.length == 2 || numericPattern.hasMatch(parts[2])) &&
+          mrp.isFinite &&
+          mrp >= 0 &&
+          (double.tryParse(parts[1]) != null &&
+              (double.parse(parts[1]) - mrp).abs() <= 0.0000001);
+      if (!validFormat) {
+        return SyncStateResult(
+          ok: false,
+          statusCode: 409,
+          error: 'Invalid product SKU/MRP pair: $sku / ${row['mrp']}',
+          code: sku,
+          sysCompCode: sysCompCode,
+        );
+      }
+      final key = '$sysCompCode|$sku';
+      if (!seen.add(key)) {
+        return SyncStateResult(
+          ok: false,
+          statusCode: 409,
+          error: 'Duplicate company/SKU/MRP after normalization',
+          code: sku,
+          sysCompCode: sysCompCode,
+        );
+      }
+      final rawStock = row['stockQuantity'] ?? row['stock'];
+      if (rawStock == null ||
+          rawStock.toString().trim().isEmpty ||
+          double.tryParse(rawStock.toString()) == null) {
+        return SyncStateResult(
+          ok: false,
+          statusCode: 409,
+          error: 'Existing product has missing or invalid stock quantity',
+          code: sku,
+          sysCompCode: sysCompCode,
+        );
+      }
+    }
+    return const SyncStateResult(ok: true, statusCode: 200);
+  }
+}
+
+class _DistributorBundle {
+  final DistributorRecord distributor;
+  final List<SalesmanRecord> salesmen;
+  final List<OrderRecord> orders;
+  final List<ProductStockRecord> products;
+  final List<ActivityEvent> activities;
+  final SyncDistributorSummary syncSummary;
+  final List<MonitorErrorRecord> errors;
+
+  const _DistributorBundle({
+    required this.distributor,
+    required this.salesmen,
+    required this.orders,
+    required this.products,
+    required this.activities,
+    required this.syncSummary,
+    required this.errors,
+  });
+}

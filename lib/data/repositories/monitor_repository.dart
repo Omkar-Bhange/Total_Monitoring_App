@@ -45,6 +45,185 @@ class MonitorRepository extends ChangeNotifier {
       (_sessionUser?['distributor_id'] ?? _sessionUser?['distributorId'])
           ?.toString();
 
+  bool hasDistributorToken(String distributorId) =>
+      _isDemoMode || (_distributorTokens[distributorId]?.isNotEmpty ?? false);
+
+  /// Orders stored in the current snapshot matching [salesman].
+  List<OrderRecord> ordersForSalesman(SalesmanRecord salesman) {
+    final snap = _snapshot;
+    if (snap == null) return const [];
+    final smKey = salesman.salesmanCode.trim().toLowerCase();
+    final distKey = salesman.distributorId.trim().toLowerCase();
+    final list = snap.orders.where((o) {
+      return o.salesmanCode.trim().toLowerCase() == smKey &&
+          o.distributorId.trim().toLowerCase() == distKey;
+    }).toList();
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  /// Merges live [freshOrders] into [_snapshot!.orders], replacing stale
+  /// notification-archived copies when newer live status arrives.
+  Future<int> _mergeLiveOrdersIntoSnapshot(
+      List<OrderRecord> freshOrders) async {
+    if (_snapshot == null || freshOrders.isEmpty) return 0;
+    final byKey = <String, OrderRecord>{};
+    for (final existing in _snapshot!.orders) {
+      final key = existing.orderNumber.isNotEmpty
+          ? existing.orderNumber
+          : existing.id;
+      if (key.isNotEmpty) byKey[key] = existing;
+    }
+
+    var changed = 0;
+    for (final fresh in freshOrders) {
+      final key = fresh.orderNumber.isNotEmpty ? fresh.orderNumber : fresh.id;
+      if (key.isEmpty) continue;
+      final prev = byKey[key];
+      if (prev == null ||
+          prev.status != fresh.status ||
+          prev.downloadedAt != fresh.downloadedAt ||
+          prev.items.length != fresh.items.length) {
+        changed++;
+      }
+      byKey[key] = fresh;
+    }
+
+    if (changed > 0) {
+      final merged = byKey.values.toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      _snapshot = MonitorSnapshot(
+        isDemoMode: _snapshot!.isDemoMode,
+        backendHealthy: _snapshot!.backendHealthy,
+        healthLatencyMs: _snapshot!.healthLatencyMs,
+        serverUrl: _snapshot!.serverUrl,
+        fetchedAt: _snapshot!.fetchedAt,
+        distributors: _snapshot!.distributors,
+        salesmen: _snapshot!.salesmen,
+        orders: merged,
+        products: _snapshot!.products,
+        activities: _snapshot!.activities,
+        syncSummaries: _snapshot!.syncSummaries,
+        errors: _snapshot!.errors,
+        authenticatedDistributorTokens:
+            _snapshot!.authenticatedDistributorTokens,
+      );
+      await _persistSnapshotCache(_snapshot!);
+      notifyListeners();
+    }
+    return changed;
+  }
+
+  /// Fetches live orders for [salesman] via `/api/orders/salesman/:id` when
+  /// authenticated for their distributor, or falls back to open live search
+  /// `/api/search/:distributorId?query=<salesmanName>` when viewing another
+  /// distributor's salesman.
+  Future<
+      ({
+        List<OrderRecord> orders,
+        bool hasServerToken,
+        bool fetchedFromServer,
+        int newlyAdded,
+      })> loadOrdersForSalesman(
+    SalesmanRecord salesman, {
+    int page = 1,
+    int limit = 100,
+    bool forceRefresh = false,
+  }) async {
+    if (_isDemoMode || _snapshot == null) {
+      return (
+        orders: ordersForSalesman(salesman),
+        hasServerToken: _isDemoMode,
+        fetchedFromServer: false,
+        newlyAdded: 0,
+      );
+    }
+
+    final token = _distributorTokens[salesman.distributorId];
+    if (token == null || token.isEmpty) {
+      // Unauthenticated cross-distributor path: query open `/api/search/:id`
+      // by salesman name (plus first token if multi-word) to hydrate up-to-date
+      // pending & downloaded orders from live MongoDB `collections.order`.
+      try {
+        final queries = <String>{
+          if (salesman.name.trim().length >= 2) salesman.name.trim(),
+          if (salesman.name.trim().contains(' ') &&
+              salesman.name.trim().split(' ').first.length >= 2)
+            salesman.name.trim().split(' ').first,
+        };
+        final liveRaw = <Map<String, dynamic>>[];
+        for (final q in queries) {
+          final rows = await _apiClient.searchDistributorOrders(
+            salesman.distributorId,
+            query: q,
+            forceRefresh: forceRefresh,
+          );
+          liveRaw.addAll(rows);
+        }
+        final smKey = salesman.salesmanCode.trim().toLowerCase();
+        final parsed = liveRaw
+            .map((j) => OrderRecord.fromJson(
+                  j,
+                  distributorId: salesman.distributorId,
+                  distributorName: salesman.distributorName,
+                ))
+            .where((o) =>
+                o.salesmanCode.trim().toLowerCase() == smKey ||
+                o.salesmanName.trim().toLowerCase() ==
+                    salesman.name.trim().toLowerCase())
+            .toList();
+        final changed = await _mergeLiveOrdersIntoSnapshot(parsed);
+        return (
+          orders: ordersForSalesman(salesman),
+          hasServerToken: false,
+          fetchedFromServer: parsed.isNotEmpty,
+          newlyAdded: changed,
+        );
+      } catch (_) {
+        return (
+          orders: ordersForSalesman(salesman),
+          hasServerToken: false,
+          fetchedFromServer: false,
+          newlyAdded: 0,
+        );
+      }
+    }
+
+    try {
+      final raw = await _apiClient.fetchOrdersForSalesman(
+        salesman.salesmanCode,
+        token: token,
+        distributorId: salesman.distributorId,
+        page: page,
+        limit: limit,
+        forceRefresh: forceRefresh,
+      );
+      final parsed = raw
+          .map((j) => OrderRecord.fromJson(
+                j,
+                distributorId: salesman.distributorId,
+                distributorName: salesman.distributorName,
+              ))
+          .toList();
+
+      final changed = await _mergeLiveOrdersIntoSnapshot(parsed);
+
+      return (
+        orders: ordersForSalesman(salesman),
+        hasServerToken: true,
+        fetchedFromServer: true,
+        newlyAdded: changed,
+      );
+    } catch (_) {
+      return (
+        orders: ordersForSalesman(salesman),
+        hasServerToken: true,
+        fetchedFromServer: false,
+        newlyAdded: 0,
+      );
+    }
+  }
+
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_prefServerUrl);
@@ -580,7 +759,7 @@ class MonitorRepository extends ChangeNotifier {
               distId,
               token: token,
               page: 1,
-              limit: 50,
+              limit: 100,
               forceRefresh: forceRefresh,
             ),
             fallback: const <Map<String, dynamic>>[],
@@ -603,7 +782,7 @@ class MonitorRepository extends ChangeNotifier {
         ? Map<String, dynamic>.from(stats['summary'] as Map)
         : const <String, dynamic>{};
 
-    // Parse orders (prefer full authenticated orders if available, else stats.recent_orders)
+    // Parse live orders first (authenticated full orders, else stats.recent_orders)
     final rawOrderList = rawFullOrders.isNotEmpty
         ? rawFullOrders
         : (stats['recent_orders'] is List
@@ -613,13 +792,38 @@ class MonitorRepository extends ChangeNotifier {
                 .toList()
             : <Map<String, dynamic>>[]);
 
-    final orders = rawOrderList
-        .map((j) => OrderRecord.fromJson(
-              j,
-              distributorId: distId,
-              distributorName: dist.name,
-            ))
-        .toList();
+    final orderMap = <String, OrderRecord>{};
+    for (final j in rawOrderList) {
+      final parsed = OrderRecord.fromJson(
+        j,
+        distributorId: distId,
+        distributorName: dist.name,
+      );
+      final key = parsed.orderNumber.isNotEmpty ? parsed.orderNumber : parsed.id;
+      if (key.isNotEmpty) orderMap[key] = parsed;
+    }
+
+    // Supplement with embedded `order_data` from open notifications endpoint so
+    // salesmen across all distributors retain historical order visibility even
+    // when `/api/orders/distributor/:id` is tenant-locked.
+    for (final n in rawNotifications) {
+      final od = n['order_data'];
+      if (od is Map) {
+        final parsed = OrderRecord.fromJson(
+          Map<String, dynamic>.from(od),
+          distributorId: distId,
+          distributorName: dist.name,
+        );
+        final key =
+            parsed.orderNumber.isNotEmpty ? parsed.orderNumber : parsed.id;
+        if (key.isNotEmpty && !orderMap.containsKey(key)) {
+          orderMap[key] = parsed;
+        }
+      }
+    }
+
+    final orders = orderMap.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     // Parse products & compute stock + latest desktop stock update
     final products = rawProducts
@@ -662,7 +866,7 @@ class MonitorRepository extends ChangeNotifier {
     if (stats['salesman_performance'] is List) {
       for (final row in (stats['salesman_performance'] as List)) {
         if (row is Map && row['salesman_id'] != null) {
-          perfMap[row['salesman_id'].toString()] =
+          perfMap[row['salesman_id'].toString().trim().toUpperCase()] =
               Map<String, dynamic>.from(row);
         }
       }
@@ -671,7 +875,7 @@ class MonitorRepository extends ChangeNotifier {
     if (collectionData['salesman_summary'] is List) {
       for (final row in (collectionData['salesman_summary'] as List)) {
         if (row is Map && row['salesman_id'] != null) {
-          colSummaryMap[row['salesman_id'].toString()] =
+          colSummaryMap[row['salesman_id'].toString().trim().toUpperCase()] =
               Map<String, dynamic>.from(row);
         }
       }
@@ -682,16 +886,16 @@ class MonitorRepository extends ChangeNotifier {
     final todayOrdersBySm = <String, int>{};
     final now = DateTime.now();
     for (final ord in orders) {
-      if (ord.salesmanCode.isEmpty) continue;
-      final existing = lastOrderBySm[ord.salesmanCode];
+      final smKey = ord.salesmanCode.trim().toUpperCase();
+      if (smKey.isEmpty) continue;
+      final existing = lastOrderBySm[smKey];
       if (existing == null || ord.createdAt.isAfter(existing)) {
-        lastOrderBySm[ord.salesmanCode] = ord.createdAt;
+        lastOrderBySm[smKey] = ord.createdAt;
       }
       if (ord.createdAt.year == now.year &&
           ord.createdAt.month == now.month &&
           ord.createdAt.day == now.day) {
-        todayOrdersBySm[ord.salesmanCode] =
-            (todayOrdersBySm[ord.salesmanCode] ?? 0) + 1;
+        todayOrdersBySm[smKey] = (todayOrdersBySm[smKey] ?? 0) + 1;
       }
     }
 
@@ -702,8 +906,9 @@ class MonitorRepository extends ChangeNotifier {
         distributorId: distId,
         distributorName: dist.name,
       );
-      final perf = perfMap[sm.salesmanCode];
-      final col = colSummaryMap[sm.salesmanCode];
+      final smKey = sm.salesmanCode.trim().toUpperCase();
+      final perf = perfMap[smKey];
+      final col = colSummaryMap[smKey];
       final ordersCount = parseInt(perf?['orders_count']);
       final totalSales = parseDouble(perf?['total_sales']);
       final collectionsCount =
@@ -711,7 +916,7 @@ class MonitorRepository extends ChangeNotifier {
       final totalCollected =
           parseDouble(perf?['total_collection'] ?? col?['total_collected']);
       final ratio = parseDouble(perf?['collection_ratio']);
-      final lastOrderAt = lastOrderBySm[sm.salesmanCode];
+      final lastOrderAt = lastOrderBySm[smKey];
       final lastCollectionAt = parseFlexDate(col?['last_collection']);
 
       final latestActivity = [lastOrderAt, lastCollectionAt]

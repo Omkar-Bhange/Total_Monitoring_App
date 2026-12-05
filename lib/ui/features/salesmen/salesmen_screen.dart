@@ -74,6 +74,15 @@ class _SalesmenScreenState extends State<SalesmenScreen>
       return true;
     }).toList();
 
+    final ordersBySalesman = <String, List<OrderRecord>>{};
+    for (final ord in snap.orders) {
+      final smCode = ord.salesmanCode.trim().toLowerCase();
+      final distId = ord.distributorId.trim().toLowerCase();
+      if (smCode.isEmpty) continue;
+      final key = '$distId|$smCode';
+      ordersBySalesman.putIfAbsent(key, () => []).add(ord);
+    }
+
     final visibleCount = _visibleLimit.clamp(0, filtered.length);
     final hasMore = visibleCount < filtered.length;
 
@@ -292,11 +301,15 @@ class _SalesmenScreenState extends State<SalesmenScreen>
                           );
                         }
                         final sm = filtered[idx];
+                        final smKey =
+                            '${sm.distributorId.trim().toLowerCase()}|${sm.salesmanCode.trim().toLowerCase()}';
+                        final smOrders = ordersBySalesman[smKey] ?? const [];
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: RepaintBoundary(
                             child: _SalesmanCard(
                               salesman: sm,
+                              recentOrders: smOrders,
                               onTap: () => widget.onOpenSalesman(sm),
                             ),
                           ),
@@ -312,9 +325,14 @@ class _SalesmenScreenState extends State<SalesmenScreen>
 }
 
 class _SalesmanCard extends StatelessWidget {
-  const _SalesmanCard({required this.salesman, required this.onTap});
+  const _SalesmanCard({
+    required this.salesman,
+    required this.recentOrders,
+    required this.onTap,
+  });
 
   final SalesmanRecord salesman;
+  final List<OrderRecord> recentOrders;
   final VoidCallback onTap;
 
   @override
@@ -428,6 +446,46 @@ class _SalesmanCard extends StatelessWidget {
               ],
             ),
           ),
+          if (recentOrders.isNotEmpty || salesman.ordersCount > 0) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: AppColors.blueTint.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.receipt_long_outlined,
+                    size: 14,
+                    color: AppColors.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      recentOrders.isNotEmpty
+                          ? '${recentOrders.first.orderNumber} • ${recentOrders.first.customerName} (${Formatters.currency(recentOrders.first.grandTotal)})'
+                          : '${salesman.ordersCount} order(s) • Tap to view Day/Week orders',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primaryDark,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: AppColors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -11,6 +11,8 @@ import 'package:total_solution_monitor/data/services/monitor_api_client.dart';
 import 'package:total_solution_monitor/data/services/monitor_cache.dart';
 import 'package:total_solution_monitor/data/services/snapshot_serializer.dart';
 import 'package:total_solution_monitor/main.dart';
+import 'package:total_solution_monitor/ui/core/app_theme.dart';
+import 'package:total_solution_monitor/ui/features/salesmen/salesman_details_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -550,6 +552,357 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Active Critical'), findsOneWidget);
       expect(find.text('Showing Active Accounts Only'), findsOneWidget);
+    });
+
+    testWidgets('SalesmanDetailsScreen displays orders and filters Today/Week/Month/All cleanly at 360x800',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime.now();
+      const sm = SalesmanRecord(
+        id: 's1',
+        salesmanCode: 'SM22780',
+        distributorId: 'D1',
+        distributorName: 'BALAJI TRADERS',
+        name: 'Vaibhav Sonawane',
+        email: 'vaibhav@test.com',
+        phone: '9800000001',
+        ordersCount: 3,
+      );
+      final snap = MonitorSnapshot(
+        isDemoMode: true,
+        backendHealthy: true,
+        healthLatencyMs: 20,
+        serverUrl: 'http://localhost:3000/api',
+        fetchedAt: now,
+        distributors: const [],
+        salesmen: const [sm],
+        orders: [
+          OrderRecord(
+            id: 'o1',
+            orderNumber: 'ORD-TODAY-1',
+            distributorId: 'D1',
+            distributorName: 'BALAJI TRADERS',
+            customerId: 'C1',
+            customerName: 'Shree Chemist',
+            salesmanCode: 'sm22780', // verifies case-insensitive matching
+            salesmanName: 'Vaibhav Sonawane',
+            grandTotal: 1200,
+            status: 'pending',
+            createdAt: now.subtract(const Duration(hours: 1)),
+            items: const [
+              OrderLineItem(
+                productId: 'p1',
+                productName: 'Dolo 650',
+                sku: 'SKU1_30',
+                quantity: 10,
+                rate: 120,
+                mrp: 30,
+                netAmount: 1200,
+              ),
+            ],
+          ),
+          OrderRecord(
+            id: 'o2',
+            orderNumber: 'ORD-WEEK-1',
+            distributorId: 'D1',
+            distributorName: 'BALAJI TRADERS',
+            customerId: 'C2',
+            customerName: 'Modern Medical',
+            salesmanCode: 'SM22780',
+            salesmanName: 'Vaibhav Sonawane',
+            grandTotal: 2500,
+            status: 'downloaded',
+            createdAt: now.subtract(const Duration(days: 4)),
+            downloadedAt: now.subtract(const Duration(days: 3)),
+          ),
+          OrderRecord(
+            id: 'o3',
+            orderNumber: 'ORD-MONTH-1',
+            distributorId: 'D1',
+            distributorName: 'BALAJI TRADERS',
+            customerId: 'C3',
+            customerName: 'City Pharma',
+            salesmanCode: 'SM22780',
+            salesmanName: 'Vaibhav Sonawane',
+            grandTotal: 3400,
+            status: 'downloaded',
+            createdAt: now.subtract(const Duration(days: 20)),
+            downloadedAt: now.subtract(const Duration(days: 19)),
+          ),
+        ],
+        products: const [],
+        activities: const [],
+        syncSummaries: const [],
+        errors: const [],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.buildTheme(allowFontFetching: false),
+          home: SalesmanDetailsScreen(salesman: sm, snapshot: snap),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll down to Salesman Orders section
+      await tester.drag(find.byType(ListView), const Offset(0, -650));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Salesman Orders (3)'), findsOneWidget);
+      expect(find.text('ORD-TODAY-1'), findsOneWidget);
+      expect(find.text('ORD-WEEK-1'), findsOneWidget);
+      expect(find.text('ORD-MONTH-1'), findsOneWidget);
+
+      // Filter by Today
+      await tester.tap(find.text('Today (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('ORD-TODAY-1'), findsOneWidget);
+      expect(find.text('ORD-WEEK-1'), findsNothing);
+
+      // Filter by Week
+      await tester.tap(find.text('Week (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('ORD-TODAY-1'), findsOneWidget);
+      expect(find.text('ORD-WEEK-1'), findsOneWidget);
+      expect(find.text('ORD-MONTH-1'), findsNothing);
+
+      // Filter by Month
+      await tester.ensureVisible(find.text('Month (3)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Month (3)'));
+      await tester.pumpAndSettle();
+      expect(find.text('ORD-MONTH-1'), findsOneWidget);
+
+      // Filter by Downloaded status
+      await tester.ensureVisible(find.text('Downloaded (2)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Downloaded (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('ORD-TODAY-1'), findsNothing);
+      expect(find.text('ORD-WEEK-1'), findsOneWidget);
+
+      // Reset to All Status to expand today's order
+      await tester.ensureVisible(find.text('All Status (3)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All Status (3)'));
+      await tester.pumpAndSettle();
+
+      // Expand today's order to view line items
+      await tester.tap(find.text('ORD-TODAY-1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dolo 650 (SKU1_30)'), findsOneWidget);
+    });
+
+    test('MonitorRepository.loadOrdersForSalesman fetches /api/orders/salesman/:id and merges orders',
+        () async {
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/health') {
+          return http.Response(
+            json.encode({'status': 'OK', 'mongodb': true}),
+            200,
+          );
+        }
+        if (path == '/api/login') {
+          return http.Response(
+            json.encode({
+              'success': true,
+              'token': 'dist-tok',
+              'user': {'distributor_id': 'DIST-1', 'fullName': 'Balaji'},
+            }),
+            200,
+          );
+        }
+        if (path == '/api/distributors') {
+          return http.Response(
+            json.encode([
+              {'_id': 'd1', 'distributor_id': 'DIST-1', 'name': 'Balaji'},
+            ]),
+            200,
+          );
+        }
+        if (path.startsWith('/api/dashboard/stats/')) {
+          return http.Response(
+            json.encode({
+              'summary': {'total_orders': 1},
+              'recent_orders': [],
+              'salesman_performance': [],
+            }),
+            200,
+          );
+        }
+        if (path.startsWith('/api/salesmen/')) {
+          return http.Response(
+            json.encode([
+              {'_id': 's1', 'salesman_id': 'SM999', 'name': 'Ravi'},
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/orders/salesman/SM999') {
+          expect(request.headers['Authorization'], 'Bearer dist-tok');
+          return http.Response(
+            json.encode([
+              {
+                'orderNumber': 'ORD-SM999-1',
+                'distributor_id': 'DIST-1',
+                'salesman_id': 'SM999',
+                'customerName': 'Care Chemists',
+                'grand_total': 950,
+                'status': 'pending',
+                'createdAt': DateTime.now().toIso8601String(),
+              },
+            ]),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final repo = MonitorRepository(
+        apiClient: MonitorApiClient(
+          baseUrl: 'http://localhost:3000/api',
+          httpClient: mockClient,
+        ),
+      );
+      await repo.loginWithBackend(
+        emailOrPhone: '9999999999',
+        password: 'pass',
+      );
+      final sm = repo.snapshot!.salesmen.first;
+      final res = await repo.loadOrdersForSalesman(sm);
+
+      expect(res.hasServerToken, isTrue);
+      expect(res.fetchedFromServer, isTrue);
+      expect(res.newlyAdded, 1);
+      expect(res.orders.length, 1);
+      expect(res.orders.first.orderNumber, 'ORD-SM999-1');
+    });
+
+    test('Cross-distributor salesman loads notification order_data and open /api/search orders',
+        () async {
+      final now = DateTime.now();
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/health') {
+          return http.Response(
+            json.encode({'status': 'OK', 'mongodb': true}),
+            200,
+          );
+        }
+        if (path == '/api/distributors') {
+          return http.Response(
+            json.encode([
+              {'_id': 'd2', 'distributor_id': 'DIST-2', 'name': 'Ratnhira'},
+            ]),
+            200,
+          );
+        }
+        if (path.startsWith('/api/dashboard/stats/')) {
+          return http.Response(
+            json.encode({
+              'summary': {'total_orders': 24},
+              'recent_orders': [],
+              'salesman_performance': [
+                {
+                  'salesman_id': 'SM200',
+                  'name': 'Rohan Patil',
+                  'orders_count': 24,
+                  'total_sales': 15000,
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path.startsWith('/api/salesmen/')) {
+          return http.Response(
+            json.encode([
+              {'_id': 's2', 'salesman_id': 'SM200', 'name': 'Rohan Patil'},
+            ]),
+            200,
+          );
+        }
+        if (path.startsWith('/api/notifications/')) {
+          return http.Response(
+            json.encode([
+              {
+                '_id': 'n1',
+                'type': 'new_order',
+                'createdAt': now.subtract(const Duration(days: 3)).toIso8601String(),
+                'order_data': {
+                  'orderNumber': 'ORD-HIST-1',
+                  'distributor_id': 'DIST-2',
+                  'salesman_id': 'SM200',
+                  'customerName': 'Old Medical',
+                  'grand_total': 1800,
+                  'status': 'pending',
+                  'createdAt':
+                      now.subtract(const Duration(days: 3)).toIso8601String(),
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/search/DIST-2') {
+          return http.Response(
+            json.encode({
+              'products': [],
+              'customers': [],
+              'orders': [
+                {
+                  'orderNumber': 'ORD-HIST-1',
+                  'distributor_id': 'DIST-2',
+                  'salesman_id': 'SM200',
+                  'salesmanName': 'Rohan Patil',
+                  'customerName': 'Old Medical',
+                  'grand_total': 1800,
+                  'status': 'downloaded',
+                  'downloadedAt':
+                      now.subtract(const Duration(days: 2)).toIso8601String(),
+                  'createdAt':
+                      now.subtract(const Duration(days: 3)).toIso8601String(),
+                },
+                {
+                  'orderNumber': 'ORD-LIVE-2',
+                  'distributor_id': 'DIST-2',
+                  'salesman_id': 'SM200',
+                  'salesmanName': 'Rohan Patil',
+                  'customerName': 'Sunrise Chemist',
+                  'grand_total': 2200,
+                  'status': 'pending',
+                  'createdAt': now.toIso8601String(),
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final repo = MonitorRepository(
+        apiClient: MonitorApiClient(
+          baseUrl: 'http://localhost:3000/api',
+          httpClient: mockClient,
+        ),
+      );
+      await repo.connectLiveMonitor();
+      final sm = repo.snapshot!.salesmen.first;
+      // Initially hydrated from notification archive
+      expect(repo.ordersForSalesman(sm).length, 1);
+
+      // Opening SalesmanDetailsScreen triggers loadOrdersForSalesman via open /api/search
+      final res = await repo.loadOrdersForSalesman(sm);
+      expect(res.hasServerToken, isFalse);
+      expect(res.fetchedFromServer, isTrue);
+      expect(res.orders.length, 2);
+      final hist = res.orders.firstWhere((o) => o.orderNumber == 'ORD-HIST-1');
+      expect(hist.isDownloaded, isTrue);
     });
   });
 }

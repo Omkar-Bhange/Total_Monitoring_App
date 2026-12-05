@@ -314,7 +314,7 @@ class _OverviewTab extends StatelessWidget {
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisSpacing: 10,
                 mainAxisSpacing: 10,
-                childAspectRatio: 1.75,
+                childAspectRatio: 1.45,
                 children: [
                   _CompactStatBox(
                     icon: Icons.shopping_cart_outlined,

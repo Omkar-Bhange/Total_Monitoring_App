@@ -296,7 +296,8 @@ class SalesmanRecord {
 
     return SalesmanRecord(
       id: (json['_id'] ?? json['id'] ?? '').toString(),
-      salesmanCode: (json['salesman_id'] ?? json['code'] ?? '').toString(),
+      salesmanCode:
+          (json['salesman_id'] ?? json['code'] ?? '').toString().trim(),
       distributorId:
           (json['distributor_id'] ?? json['distributorId'] ?? distributorId)
               .toString(),
@@ -441,8 +442,14 @@ class OrderRecord {
     this.items = const [],
   });
 
-  bool get isDownloaded =>
-      status.toLowerCase() == 'downloaded' || downloadedAt != null;
+  bool get isDownloaded {
+    final s = status.toLowerCase();
+    return s == 'downloaded' ||
+        s == 'delivered' ||
+        s == 'completed' ||
+        s == 'synced' ||
+        downloadedAt != null;
+  }
 
   bool get isExportReady =>
       salesmanCode.trim().isNotEmpty &&
@@ -492,9 +499,22 @@ class OrderRecord {
         ? parseDouble(json['dueAmount'])
         : (grandTotal - paidAmount).clamp(0.0, double.infinity);
 
+    final rawStatus =
+        (json['status'] ?? json['download_status'] ?? 'pending')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final dlStatus =
+        (json['download_status'] ?? '').toString().trim().toLowerCase();
+    final effectiveStatus =
+        (rawStatus == 'pending' && dlStatus == 'downloaded')
+            ? 'downloaded'
+            : rawStatus;
+
     return OrderRecord(
       id: (json['_id'] ?? json['id'] ?? json['orderNumber'] ?? '').toString(),
-      orderNumber: (json['orderNumber'] ?? json['order_id'] ?? '').toString(),
+      orderNumber:
+          (json['orderNumber'] ?? json['order_id'] ?? '').toString().trim(),
       distributorId:
           (json['distributor_id'] ?? json['distributorId'] ?? distributorId)
               .toString(),
@@ -504,13 +524,18 @@ class OrderRecord {
       customerPhone: (json['customerPhone'] ?? '').toString(),
       areaName: (json['areaName'] ?? '').toString(),
       routeName: (json['routeName'] ?? '').toString(),
-      salesmanCode:
-          (json['salesman_id'] ?? json['salesmanId'] ?? '').toString(),
+      salesmanCode: (json['salesman_id'] ??
+              json['salesmanId'] ??
+              json['salesman_code'] ??
+              json['ssmCode'] ??
+              '')
+          .toString()
+          .trim(),
       salesmanName: (json['salesmanName'] ?? '').toString(),
       grandTotal: grandTotal,
       paidAmount: paidAmount,
       dueAmount: dueAmount,
-      status: (json['status'] ?? 'pending').toString().toLowerCase(),
+      status: effectiveStatus,
       paymentStatus: (json['payment_status'] ?? 'pending').toString(),
       paymentMode: (json['paymentMode'] ?? json['payment_method'] ?? '')
           .toString(),

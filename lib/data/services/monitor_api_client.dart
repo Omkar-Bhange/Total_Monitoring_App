@@ -472,17 +472,26 @@ class MonitorApiClient {
   Future<List<Map<String, dynamic>>> fetchOrdersForDistributor(
     String distributorId, {
     String? token,
+    String? salesmanId,
     int page = 1,
     int limit = 50,
     bool forceRefresh = false,
   }) async {
     if (token == null || token.isEmpty) return const [];
+    final smPart =
+        (salesmanId != null && salesmanId.trim().isNotEmpty) ? salesmanId.trim() : 'all';
     final result = await _memoryCache.getOrLoad(
-      'orders:$distributorId:$page:$limit',
+      'orders:$distributorId:$smPart:$page:$limit',
       () async {
+        final query = <String, String>{
+          'page': '$page',
+          'limit': '$limit',
+          if (salesmanId != null && salesmanId.trim().isNotEmpty)
+            'salesmanId': salesmanId.trim(),
+        };
         final data = await _getJson(
           '/orders/distributor/${Uri.encodeComponent(distributorId)}',
-          query: {'page': '$page', 'limit': '$limit'},
+          query: query,
           token: token,
           distributorId: distributorId,
         );
@@ -495,6 +504,74 @@ class MonitorApiClient {
         return const <Map<String, dynamic>>[];
       },
       forceRefresh: forceRefresh,
+    );
+    return result as List<Map<String, dynamic>>;
+  }
+
+  /// Fetches paginated orders for a specific salesman code (`SSMcode`).
+  /// Uses the distributor's or salesman's Bearer token on `/api/orders/salesman/:salesmanId`.
+  Future<List<Map<String, dynamic>>> fetchOrdersForSalesman(
+    String salesmanId, {
+    required String token,
+    String? distributorId,
+    int page = 1,
+    int limit = 100,
+    bool forceRefresh = false,
+  }) async {
+    final trimmedId = salesmanId.trim();
+    if (token.isEmpty || trimmedId.isEmpty) return const [];
+    final result = await _memoryCache.getOrLoad(
+      'orders:sm:$trimmedId:$page:$limit',
+      () async {
+        final data = await _getJson(
+          '/orders/salesman/${Uri.encodeComponent(trimmedId)}',
+          query: {'page': '$page', 'limit': '$limit'},
+          token: token,
+          distributorId: distributorId,
+          suppressFailureLog: true,
+        );
+        if (data is List) {
+          return data
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const <Map<String, dynamic>>[];
+      },
+      forceRefresh: forceRefresh,
+    );
+    return result as List<Map<String, dynamic>>;
+  }
+
+  /// Queries open `/api/search/:distributorId` to pull live order records
+  /// (both pending and downloaded) by salesman name or order prefix even when
+  /// no tenant Bearer token is held for [distributorId].
+  Future<List<Map<String, dynamic>>> searchDistributorOrders(
+    String distributorId, {
+    required String query,
+    bool forceRefresh = false,
+  }) async {
+    final q = query.trim();
+    if (q.length < 2) return const [];
+    final result = await _memoryCache.getOrLoad(
+      'search:orders:$distributorId:${q.toLowerCase()}',
+      () async {
+        final data = await _getJson(
+          '/search/${Uri.encodeComponent(distributorId)}',
+          query: {'query': q},
+          distributorId: distributorId,
+          suppressFailureLog: true,
+        );
+        if (data is Map && data['orders'] is List) {
+          return (data['orders'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const <Map<String, dynamic>>[];
+      },
+      forceRefresh: forceRefresh,
+      ttl: const Duration(minutes: 2),
     );
     return result as List<Map<String, dynamic>>;
   }

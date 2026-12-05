@@ -368,7 +368,11 @@ class _MonitorShellState extends State<MonitorShell> {
   ) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SalesmanDetailsScreen(salesman: sm, snapshot: snap),
+        builder: (_) => SalesmanDetailsScreen(
+          salesman: sm,
+          snapshot: snap,
+          repository: widget.repository,
+        ),
       ),
     );
   }

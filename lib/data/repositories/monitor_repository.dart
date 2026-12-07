@@ -92,22 +92,7 @@ class MonitorRepository extends ChangeNotifier {
     if (changed > 0) {
       final merged = byKey.values.toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-      _snapshot = MonitorSnapshot(
-        isDemoMode: _snapshot!.isDemoMode,
-        backendHealthy: _snapshot!.backendHealthy,
-        healthLatencyMs: _snapshot!.healthLatencyMs,
-        serverUrl: _snapshot!.serverUrl,
-        fetchedAt: _snapshot!.fetchedAt,
-        distributors: _snapshot!.distributors,
-        salesmen: _snapshot!.salesmen,
-        orders: merged,
-        products: _snapshot!.products,
-        activities: _snapshot!.activities,
-        syncSummaries: _snapshot!.syncSummaries,
-        errors: _snapshot!.errors,
-        authenticatedDistributorTokens:
-            _snapshot!.authenticatedDistributorTokens,
-      );
+      _snapshot = _snapshot!.copyWith(orders: merged);
       await _persistSnapshotCache(_snapshot!);
       notifyListeners();
     }
@@ -483,23 +468,163 @@ class MonitorRepository extends ChangeNotifier {
     if (added.isEmpty) return 0;
     final merged = [..._snapshot!.orders, ...added]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    _snapshot = MonitorSnapshot(
-      isDemoMode: _snapshot!.isDemoMode,
-      backendHealthy: _snapshot!.backendHealthy,
-      healthLatencyMs: _snapshot!.healthLatencyMs,
-      serverUrl: _snapshot!.serverUrl,
-      fetchedAt: _snapshot!.fetchedAt,
-      distributors: _snapshot!.distributors,
-      salesmen: _snapshot!.salesmen,
-      orders: merged,
-      products: _snapshot!.products,
-      activities: _snapshot!.activities,
-      syncSummaries: _snapshot!.syncSummaries,
-      errors: _snapshot!.errors,
-      authenticatedDistributorTokens: _snapshot!.authenticatedDistributorTokens,
-    );
+    _snapshot = _snapshot!.copyWith(orders: merged);
     notifyListeners();
     return added.length;
+  }
+
+  /// Assigns a salesman & grouping mode to a Load Delivery document.
+  Future<({bool success, String message})> assignLoadToSalesman({
+    required LoadDeliveryRecord load,
+    required String salesmanId,
+    required String salesmanName,
+    required String groupingMode,
+  }) async {
+    if (_snapshot == null) {
+      return (success: false, message: 'No active telemetry snapshot');
+    }
+
+    if (_isDemoMode) {
+      final now = DateTime.now();
+      final updatedLoads = _snapshot!.loadDeliveries.map((l) {
+        if (l.id != load.id) return l;
+        return l.copyWith(
+          assignedSalesmanId: salesmanId,
+          assignedSalesmanName: salesmanName,
+          assignedAt: now,
+          assignmentStatus: 'assigned',
+          groupingMode: groupingMode,
+        );
+      }).toList();
+      _snapshot = _snapshot!.copyWith(loadDeliveries: updatedLoads);
+      notifyListeners();
+      return (
+        success: true,
+        message: 'Load ${load.loadCode} assigned to $salesmanName',
+      );
+    }
+
+    final token = _distributorTokens[load.distributorId];
+    if (token == null || token.isEmpty) {
+      return (
+        success: false,
+        message: 'Distributor session token required to assign loads.',
+      );
+    }
+
+    final res = await _apiClient.assignLoadDeliverySalesman(
+      loadId: load.id,
+      distributorId: load.distributorId,
+      salesmanId: salesmanId,
+      groupingMode: groupingMode,
+      token: token,
+    );
+    if (res.success) {
+      final updatedLoads = _snapshot!.loadDeliveries.map((l) {
+        if (l.id != load.id) return l;
+        return l.copyWith(
+          assignedSalesmanId: salesmanId,
+          assignedSalesmanName: salesmanName,
+          assignedAt: res.assignedAt ?? DateTime.now(),
+          assignmentStatus: 'assigned',
+          groupingMode: groupingMode,
+        );
+      }).toList();
+      _snapshot = _snapshot!.copyWith(loadDeliveries: updatedLoads);
+      await _persistSnapshotCache(_snapshot!);
+      notifyListeners();
+    }
+    return (success: res.success, message: res.message);
+  }
+
+  Future<LoadReconciliationReport?> fetchLoadReconciliation(
+    LoadDeliveryRecord load, {
+    bool forceRefresh = false,
+  }) async {
+    if (_isDemoMode) {
+      var cash = 0.0;
+      var upi = 0.0;
+      var cheque = 0.0;
+      for (final b in load.bills) {
+        if (b.paidAmount > 0) {
+          if (b.trnNo.isEven) {
+            upi += b.paidAmount;
+          } else {
+            cash += b.paidAmount;
+          }
+        }
+      }
+      return LoadReconciliationReport(
+        loadId: load.id,
+        totalLoadAmount: load.totalAmount,
+        totalReceived: load.collectedAmount,
+        totalRemaining: load.remainingAmount,
+        cashReceived: cash,
+        chequeReceived: cheque,
+        upiReceived: upi,
+        bankTransferReceived: 0,
+        totalBills: load.totalBills,
+        paidBills: load.bills.where((b) => b.paymentStatus == 'paid').length,
+        partialBills:
+            load.bills.where((b) => b.paymentStatus == 'partial').length,
+        unpaidBills:
+            load.bills.where((b) => b.paymentStatus == 'unpaid').length,
+        bills: load.bills,
+      );
+    }
+
+    final token = _distributorTokens[load.distributorId];
+    if (token == null || token.isEmpty) return null;
+    final raw = await _apiClient.fetchLoadReconciliation(
+      loadId: load.id,
+      distributorId: load.distributorId,
+      token: token,
+      forceRefresh: forceRefresh,
+    );
+    if (raw == null) return null;
+    return LoadReconciliationReport.fromJson(load.id, raw);
+  }
+
+  Future<({String optimizationSource, List<LoadRoutePlanStop> stops})>
+      fetchLoadRoutePlan(LoadDeliveryRecord load) async {
+    if (_isDemoMode) {
+      if (!load.isAssigned) {
+        return (optimizationSource: '', stops: const <LoadRoutePlanStop>[]);
+      }
+      final stops = <LoadRoutePlanStop>[];
+      for (var i = 0; i < load.bills.length; i++) {
+        final b = load.bills[i];
+        stops.add(
+          LoadRoutePlanStop(
+            sequence: i + 1,
+            customerId: b.sysAcCode,
+            name: b.acName,
+            latitude: double.tryParse(b.geoLatitude),
+            longitude: double.tryParse(b.geoLongitude),
+            locationStatus: b.hasValidGps ? 'valid' : 'needs_correction',
+            status: b.isDelivered ? 'completed' : 'pending',
+            billIds: [b.billNumber],
+          ),
+        );
+      }
+      return (optimizationSource: 'coordinate_distance', stops: stops);
+    }
+
+    final token = _distributorTokens[load.distributorId];
+    final smId = load.assignedSalesmanId ?? '';
+    if (token == null || token.isEmpty || smId.isEmpty) {
+      return (optimizationSource: '', stops: const <LoadRoutePlanStop>[]);
+    }
+    final res = await _apiClient.fetchLoadRoutePlan(
+      loadId: load.id,
+      distributorId: load.distributorId,
+      salesmanId: smId,
+      token: token,
+    );
+    return (
+      optimizationSource: res.optimizationSource,
+      stops: res.stops.map(LoadRoutePlanStop.fromJson).toList(),
+    );
   }
 
   Future<void> toggleErrorResolved(String errorId) async {
@@ -518,22 +643,7 @@ class MonitorRepository extends ChangeNotifier {
       final updatedErrors = _snapshot!.errors
           .map((e) => e.copyWith(isResolved: _resolvedErrorIds.contains(e.id)))
           .toList();
-      _snapshot = MonitorSnapshot(
-        isDemoMode: _snapshot!.isDemoMode,
-        backendHealthy: _snapshot!.backendHealthy,
-        healthLatencyMs: _snapshot!.healthLatencyMs,
-        serverUrl: _snapshot!.serverUrl,
-        fetchedAt: _snapshot!.fetchedAt,
-        distributors: _snapshot!.distributors,
-        salesmen: _snapshot!.salesmen,
-        orders: _snapshot!.orders,
-        products: _snapshot!.products,
-        activities: _snapshot!.activities,
-        syncSummaries: _snapshot!.syncSummaries,
-        errors: updatedErrors,
-        authenticatedDistributorTokens:
-            _snapshot!.authenticatedDistributorTokens,
-      );
+      _snapshot = _snapshot!.copyWith(errors: updatedErrors);
       notifyListeners();
     }
   }
@@ -599,6 +709,8 @@ class MonitorRepository extends ChangeNotifier {
     final allActivities = <ActivityEvent>[];
     final allSyncSummaries = <SyncDistributorSummary>[];
     final detectedErrors = <MonitorErrorRecord>[];
+    final allLoadDeliveries = <LoadDeliveryRecord>[];
+    final allLoadAdoptions = <LoadDeliveryAdoptionSummary>[];
 
     // Fetch per-distributor telemetry in batches of 6 for high throughput
     const batchSize = 6;
@@ -620,6 +732,8 @@ class MonitorRepository extends ChangeNotifier {
         allActivities.addAll(bundle.activities);
         allSyncSummaries.add(bundle.syncSummary);
         detectedErrors.addAll(bundle.errors);
+        allLoadDeliveries.addAll(bundle.loadDeliveries);
+        allLoadAdoptions.add(bundle.loadAdoption);
       }
     }
 
@@ -711,6 +825,28 @@ class MonitorRepository extends ChangeNotifier {
     allSyncSummaries.sort((a, b) => (distOrder[a.distributorId] ?? 9999)
         .compareTo(distOrder[b.distributorId] ?? 9999));
 
+    allLoadDeliveries.sort((a, b) {
+      final aDt = a.uploadedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bDt = b.uploadedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final dtCmp = bDt.compareTo(aDt);
+      if (dtCmp != 0) return dtCmp;
+      return b.loadNo.compareTo(a.loadNo);
+    });
+
+    allLoadAdoptions.sort((a, b) {
+      if (a.isUsingLoadDelivery != b.isUsingLoadDelivery) {
+        return a.isUsingLoadDelivery ? -1 : 1;
+      }
+      if (a.loadsCount != b.loadsCount) {
+        return b.loadsCount.compareTo(a.loadsCount);
+      }
+      if (a.loadPaymentsCount != b.loadPaymentsCount) {
+        return b.loadPaymentsCount.compareTo(a.loadPaymentsCount);
+      }
+      return (distOrder[a.distributorId] ?? 9999)
+          .compareTo(distOrder[b.distributorId] ?? 9999);
+    });
+
     final snap = MonitorSnapshot(
       isDemoMode: false,
       backendHealthy: health.healthy,
@@ -724,6 +860,8 @@ class MonitorRepository extends ChangeNotifier {
       activities: allActivities.take(150).toList(),
       syncSummaries: allSyncSummaries,
       errors: finalErrors,
+      loadDeliveries: allLoadDeliveries,
+      loadAdoptionSummaries: allLoadAdoptions,
       authenticatedDistributorTokens: Map.unmodifiable(_distributorTokens),
     );
     _snapshot = snap;
@@ -765,6 +903,19 @@ class MonitorRepository extends ChangeNotifier {
             fallback: const <Map<String, dynamic>>[],
           )
         : Future.value(const <Map<String, dynamic>>[]);
+    final paymentsFuture = _safe(
+        () => _apiClient.fetchPayments(distId, forceRefresh: forceRefresh),
+        fallback: const <Map<String, dynamic>>[]);
+    final loadsFuture = (token != null && token.isNotEmpty)
+        ? _safe(
+            () => _apiClient.fetchLoadDeliveries(
+              distId,
+              token: token,
+              forceRefresh: forceRefresh,
+            ),
+            fallback: const <Map<String, dynamic>>[],
+          )
+        : Future.value(const <Map<String, dynamic>>[]);
 
     final stats = await statsFuture;
     final rawSalesmen = await salesmenFuture;
@@ -772,6 +923,8 @@ class MonitorRepository extends ChangeNotifier {
     final rawNotifications = await notificationsFuture;
     final collectionData = await collectionsFuture;
     final rawFullOrders = await fullOrdersFuture;
+    final rawPayments = await paymentsFuture;
+    final rawLoads = await loadsFuture;
 
     // Validate product sync-state locally from rawProducts (mirrors server.js
     // /api/import/sync-state checks without triggering 409 console noise).
@@ -1266,6 +1419,103 @@ class MonitorRepository extends ChangeNotifier {
           : (!customerSync.ok ? customerSync.error : null),
     );
 
+    // Load Delivery adoption & Mas_Delivery load records
+    final loadDeliveries = rawLoads
+        .map((j) => LoadDeliveryRecord.fromJson(
+              j,
+              distributorId: distId,
+              distributorName: dist.name,
+            ))
+        .toList();
+
+    for (final load in loadDeliveries.take(5)) {
+      if (load.uploadedAt != null) {
+        activities.add(
+          ActivityEvent(
+            id: 'act_load_${load.id}',
+            kind: ActivityKind.loadDelivery,
+            title:
+                '${dist.name} uploaded Load ${load.loadCode} (${load.totalBills} bills)',
+            subtitle: load.isAssigned
+                ? 'Assigned to ${load.assignedSalesmanName ?? load.assignedSalesmanId} • ${load.deliveredBills}/${load.totalBills} delivered'
+                : 'Unassigned dispatch load • Ready for salesman assignment',
+            distributorId: distId,
+            distributorName: dist.name,
+            salesmanCode: load.assignedSalesmanId,
+            timestamp: load.uploadedAt!,
+            badgeLabel: 'Load Delivery',
+          ),
+        );
+      }
+    }
+
+    // Scan open payments + collectionHistory for load_details across ALL distributors
+    final loadPayIds = <String>{};
+    final distinctPayLoadKeys = <String>{};
+    var loadPayCount = 0;
+    var loadPayTotal = 0.0;
+    DateTime? lastLoadActivityAt;
+
+    for (final l in loadDeliveries) {
+      final dt = l.assignedAt ?? l.uploadedAt;
+      if (dt != null &&
+          (lastLoadActivityAt == null || dt.isAfter(lastLoadActivityAt))) {
+        lastLoadActivityAt = dt;
+      }
+    }
+
+    final combinedPayRows = <Map<String, dynamic>>[
+      ...rawPayments,
+      if (collectionData['collections'] is List)
+        ...(collectionData['collections'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e)),
+    ];
+
+    for (final p in combinedPayRows) {
+      final ld = p['load_details'] is Map
+          ? Map<String, dynamic>.from(p['load_details'] as Map)
+          : const <String, dynamic>{};
+      final lId = (p['load_id'] ?? ld['load_id'] ?? '').toString().trim();
+      final lSeries =
+          (p['load_series'] ?? ld['load_series'] ?? '').toString().trim();
+      final lNo = (p['load_no'] ?? ld['load_no'] ?? '').toString().trim();
+      if (lId.isEmpty && lSeries.isEmpty && lNo.isEmpty) continue;
+
+      final pKey = (p['collection_id'] ?? p['_id'] ?? '').toString();
+      if (pKey.isNotEmpty && !loadPayIds.add(pKey)) continue;
+
+      loadPayCount++;
+      loadPayTotal += parseDouble(p['amount_collected']);
+      final loadKey = lId.isNotEmpty ? lId : '$lSeries-$lNo';
+      distinctPayLoadKeys.add(loadKey);
+      final dt = parseFlexDate(p['collection_date'] ?? p['created_at']);
+      if (dt != null &&
+          (lastLoadActivityAt == null || dt.isAfter(lastLoadActivityAt))) {
+        lastLoadActivityAt = dt;
+      }
+    }
+
+    final loadAdoption = LoadDeliveryAdoptionSummary(
+      distributorId: distId,
+      distributorName: dist.name,
+      distributorUsageTier: enrichedDist.usageTier,
+      hasLoadDeliveryToken: token != null && token.isNotEmpty,
+      loadsCount: loadDeliveries.length,
+      assignedLoadsCount: loadDeliveries.where((l) => l.isAssigned).length,
+      unassignedLoadsCount: loadDeliveries.where((l) => !l.isAssigned).length,
+      totalBillsCount:
+          loadDeliveries.fold<int>(0, (sum, l) => sum + l.totalBills),
+      deliveredBillsCount:
+          loadDeliveries.fold<int>(0, (sum, l) => sum + l.deliveredBills),
+      totalLoadAmount:
+          loadDeliveries.fold<double>(0, (sum, l) => sum + l.totalAmount),
+      loadPaymentsCount: loadPayCount,
+      loadPaymentTotal: loadPayTotal,
+      distinctLoadsFromPayments: distinctPayLoadKeys.length,
+      lastLoadActivityAt: lastLoadActivityAt,
+    );
+
     final syncSummary = SyncDistributorSummary(
       distributorId: distId,
       distributorName: dist.name,
@@ -1291,6 +1541,8 @@ class MonitorRepository extends ChangeNotifier {
       activities: activities,
       syncSummary: syncSummary,
       errors: errors,
+      loadDeliveries: loadDeliveries,
+      loadAdoption: loadAdoption,
     );
   }
 
@@ -1374,6 +1626,8 @@ class _DistributorBundle {
   final List<ActivityEvent> activities;
   final SyncDistributorSummary syncSummary;
   final List<MonitorErrorRecord> errors;
+  final List<LoadDeliveryRecord> loadDeliveries;
+  final LoadDeliveryAdoptionSummary loadAdoption;
 
   const _DistributorBundle({
     required this.distributor,
@@ -1383,5 +1637,7 @@ class _DistributorBundle {
     required this.activities,
     required this.syncSummary,
     required this.errors,
+    required this.loadDeliveries,
+    required this.loadAdoption,
   });
 }

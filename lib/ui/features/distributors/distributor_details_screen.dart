@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../data/models/monitor_models.dart';
+import '../../../data/services/support_actions.dart';
 import '../../core/app_theme.dart';
 import '../../core/shared_widgets.dart';
+import '../reports/daily_digest_sheet.dart';
 
 class DistributorDetailsScreen extends StatefulWidget {
   const DistributorDetailsScreen({
@@ -13,6 +15,7 @@ class DistributorDetailsScreen extends StatefulWidget {
     required this.onOpenSyncActivity,
     required this.onOpenError,
     required this.onProbeDownload,
+    this.onOpenLoadDelivery,
   });
 
   final DistributorRecord distributor;
@@ -23,6 +26,7 @@ class DistributorDetailsScreen extends StatefulWidget {
   final ValueChanged<MonitorErrorRecord> onOpenError;
   final Future<({bool ok, int statusCode, int? byteCount, String message})>
       Function(String distributorId) onProbeDownload;
+  final VoidCallback? onOpenLoadDelivery;
 
   @override
   State<DistributorDetailsScreen> createState() =>
@@ -71,10 +75,27 @@ class _DistributorDetailsScreenState extends State<DistributorDetailsScreen>
         children: [
           SubScreenHeaderBar(
             title: 'Distributor Details',
-            trailing: IconButton(
-              tooltip: 'View Stock',
-              onPressed: widget.onOpenStock,
-              icon: const Icon(Icons.warehouse_outlined),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Share Daily Digest',
+                  onPressed: () => showDailyDigestSheet(
+                    context,
+                    widget.snapshot,
+                    initialDistributorId: d.distributorId,
+                  ),
+                  icon: const Icon(
+                    Icons.chat_outlined,
+                    color: AppColors.green,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'View Stock',
+                  onPressed: widget.onOpenStock,
+                  icon: const Icon(Icons.warehouse_outlined),
+                ),
+              ],
             ),
           ),
           // Header Card (directly inspired by Mockup Image 2)
@@ -158,6 +179,16 @@ class _DistributorDetailsScreenState extends State<DistributorDetailsScreen>
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  SupportContactButtons(
+                    phone: d.phone,
+                    whatsappMessage: DailyDigestBuilder.buildDistributorDigest(
+                      widget.snapshot,
+                      d,
+                    ),
+                    contactName: d.name,
+                    compact: true,
+                  ),
                 ],
               ),
             ),
@@ -198,11 +229,15 @@ class _DistributorDetailsScreenState extends State<DistributorDetailsScreen>
                   salesmen: salesmen,
                   errors: errors,
                   syncSummary: syncSummary,
+                  loadAdoption: widget.snapshot.loadAdoptionSummaries
+                      .where((a) => a.distributorId == d.distributorId)
+                      .firstOrNull,
                   onOpenSalesman: widget.onOpenSalesman,
                   onViewAllSalesmen: () => _tabController.animateTo(1),
                   onOpenSyncActivity: widget.onOpenSyncActivity,
                   onOpenError: widget.onOpenError,
                   onOpenStock: widget.onOpenStock,
+                  onOpenLoadDelivery: widget.onOpenLoadDelivery,
                 ),
                 _SalesmenTab(
                   salesmen: salesmen,
@@ -273,22 +308,26 @@ class _OverviewTab extends StatelessWidget {
     required this.salesmen,
     required this.errors,
     required this.syncSummary,
+    this.loadAdoption,
     required this.onOpenSalesman,
     required this.onViewAllSalesmen,
     required this.onOpenSyncActivity,
     required this.onOpenError,
     required this.onOpenStock,
+    this.onOpenLoadDelivery,
   });
 
   final DistributorRecord distributor;
   final List<SalesmanRecord> salesmen;
   final List<MonitorErrorRecord> errors;
   final SyncDistributorSummary? syncSummary;
+  final LoadDeliveryAdoptionSummary? loadAdoption;
   final ValueChanged<SalesmanRecord> onOpenSalesman;
   final VoidCallback onViewAllSalesmen;
   final VoidCallback onOpenSyncActivity;
   final ValueChanged<MonitorErrorRecord> onOpenError;
   final VoidCallback onOpenStock;
+  final VoidCallback? onOpenLoadDelivery;
 
   @override
   Widget build(BuildContext context) {
@@ -352,6 +391,87 @@ class _OverviewTab extends StatelessWidget {
             ],
           ),
         ),
+        if (loadAdoption != null) ...[
+          const SizedBox(height: 12),
+          SectionCard(
+            onTap: onOpenLoadDelivery,
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: loadAdoption!.isUsingLoadDelivery
+                        ? AppColors.cyanTint
+                        : AppColors.background,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    Icons.local_shipping_outlined,
+                    size: 20,
+                    color: loadAdoption!.isUsingLoadDelivery
+                        ? AppColors.teal
+                        : AppColors.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Load Delivery Module',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          StatusPill(
+                            label: loadAdoption!.isUsingLoadDelivery
+                                ? 'Active'
+                                : 'Not Used',
+                            color: loadAdoption!.isUsingLoadDelivery
+                                ? AppColors.green
+                                : AppColors.textMuted,
+                            backgroundColor: loadAdoption!.isUsingLoadDelivery
+                                ? AppColors.greenTint
+                                : AppColors.background,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        loadAdoption!.loadsCount > 0
+                            ? '${loadAdoption!.loadsCount} loads • ${loadAdoption!.unassignedLoadsCount} unassigned • ${loadAdoption!.deliveredBillsCount}/${loadAdoption!.totalBillsCount} bills delivered'
+                            : (loadAdoption!.loadPaymentsCount > 0
+                                ? '${loadAdoption!.loadPaymentsCount} load-linked payment(s) (${Formatters.currency(loadAdoption!.loadPaymentTotal)})'
+                                : 'No load delivery uploads or load payments recorded'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onOpenLoadDelivery != null) ...[
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.textMuted,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
 
         // Linked Salesmen with copyable SSMcode

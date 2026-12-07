@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../data/models/monitor_models.dart';
+import '../../../data/services/support_actions.dart';
 import '../../core/app_theme.dart';
 import '../../core/shared_widgets.dart';
 
@@ -339,11 +340,17 @@ class _ErrorCenterScreenState extends State<ErrorCenterScreen> {
             }
 
             final err = filtered[index - 1];
+            final distPhone = widget.snapshot.distributors
+                    .where((d) => d.distributorId == err.distributorId)
+                    .map((d) => d.phone)
+                    .firstOrNull ??
+                '';
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: RepaintBoundary(
                 child: _ErrorCard(
                   error: err,
+                  distributorPhone: distPhone,
                   onTap: () => widget.onOpenError(err),
                 ),
               ),
@@ -371,9 +378,14 @@ class _ErrorCenterScreenState extends State<ErrorCenterScreen> {
 }
 
 class _ErrorCard extends StatelessWidget {
-  const _ErrorCard({required this.error, required this.onTap});
+  const _ErrorCard({
+    required this.error,
+    required this.distributorPhone,
+    required this.onTap,
+  });
 
   final MonitorErrorRecord error;
+  final String distributorPhone;
   final VoidCallback onTap;
 
   @override
@@ -527,6 +539,15 @@ class _ErrorCard extends StatelessWidget {
               ),
             ],
           ),
+          if (!error.isResolved && distributorPhone.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SupportContactButtons(
+              phone: distributorPhone,
+              whatsappMessage: DailyDigestBuilder.buildErrorFollowUpMessage(error),
+              contactName: error.distributorName,
+              compact: true,
+            ),
+          ],
         ],
       ),
     );

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../data/models/monitor_models.dart';
+import '../../../data/services/support_actions.dart';
 import '../../core/app_theme.dart';
 import '../../core/shared_widgets.dart';
 
@@ -11,11 +12,15 @@ class ErrorDetailsScreen extends StatelessWidget {
     required this.error,
     required this.onToggleResolved,
     required this.onRerunChecks,
+    this.distributorPhone,
+    this.salesmanPhone,
   });
 
   final MonitorErrorRecord error;
   final Future<void> Function() onToggleResolved;
   final Future<void> Function() onRerunChecks;
+  final String? distributorPhone;
+  final String? salesmanPhone;
 
   @override
   Widget build(BuildContext context) {
@@ -223,6 +228,34 @@ class ErrorDetailsScreen extends StatelessWidget {
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SupportContactButtons(
+                  phone: distributorPhone ?? '',
+                  whatsappMessage:
+                      DailyDigestBuilder.buildErrorFollowUpMessage(error),
+                  contactName: error.distributorName,
+                  expand: true,
+                ),
+                if (salesmanPhone != null &&
+                    salesmanPhone!.trim().isNotEmpty &&
+                    salesmanPhone != distributorPhone) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => SupportActions.dialPhone(
+                        context,
+                        salesmanPhone!,
+                        contactName: error.salesmanName,
+                      ),
+                      icon: const Icon(Icons.phone_forwarded_outlined, size: 16),
+                      label: Text(
+                        'Call Salesman (${error.salesmanName ?? error.salesmanCode})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],

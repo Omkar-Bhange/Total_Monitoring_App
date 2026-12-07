@@ -36,6 +36,10 @@ class MemoryTtlCache<K, V> {
 
   void invalidate(K key) => _store.remove(key);
 
+  void invalidateWhere(bool Function(K key) predicate) {
+    _store.removeWhere((k, _) => predicate(k));
+  }
+
   void clear() {
     _store.clear();
     _inFlight.clear();

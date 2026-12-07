@@ -691,6 +691,202 @@ class MonitorApiClient {
     }
   }
 
+  /// Open endpoint `/api/payments/distributor/:id` returning payment receipts
+  /// including `load_details` / `load_series` / `load_no` when Load Delivery is used.
+  Future<List<Map<String, dynamic>>> fetchPayments(
+    String distributorId, {
+    bool forceRefresh = false,
+  }) async {
+    final result = await _memoryCache.getOrLoad(
+      'payments:$distributorId',
+      () async {
+        final data = await _getJson(
+          '/payments/distributor/${Uri.encodeComponent(distributorId)}',
+          distributorId: distributorId,
+          suppressFailureLog: true,
+        );
+        if (data is List) {
+          return data
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const <Map<String, dynamic>>[];
+      },
+      forceRefresh: forceRefresh,
+    );
+    return result as List<Map<String, dynamic>>;
+  }
+
+  /// Protected tenant endpoint `GET /api/load-delivery/:distributorId` returning
+  /// uploaded `Mas_Delivery` loads & bills.
+  Future<List<Map<String, dynamic>>> fetchLoadDeliveries(
+    String distributorId, {
+    required String token,
+    String? salesmanId,
+    bool forceRefresh = false,
+  }) async {
+    if (token.isEmpty) return const [];
+    final smPart = (salesmanId != null && salesmanId.trim().isNotEmpty)
+        ? salesmanId.trim()
+        : 'all';
+    final result = await _memoryCache.getOrLoad(
+      'loads:$distributorId:$smPart',
+      () async {
+        final data = await _getJson(
+          '/load-delivery/${Uri.encodeComponent(distributorId)}',
+          query: {
+            if (salesmanId != null && salesmanId.trim().isNotEmpty)
+              'salesmanId': salesmanId.trim(),
+          },
+          token: token,
+          distributorId: distributorId,
+          suppressFailureLog: true,
+        );
+        if (data is Map && data['loads'] is List) {
+          return (data['loads'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const <Map<String, dynamic>>[];
+      },
+      forceRefresh: forceRefresh,
+    );
+    return result as List<Map<String, dynamic>>;
+  }
+
+  /// Assigns a salesman and grouping mode (`none`, `company`, `route`,
+  /// `company_route`) to a Load Delivery document via `PUT /api/load-delivery/:loadId/assign`.
+  Future<({bool success, String message, DateTime? assignedAt})>
+      assignLoadDeliverySalesman({
+    required String loadId,
+    required String distributorId,
+    required String salesmanId,
+    required String groupingMode,
+    required String token,
+  }) async {
+    final uri = _uri('/load-delivery/${Uri.encodeComponent(loadId)}/assign');
+    try {
+      final response = await _client
+          .put(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: json.encode({
+              'distributorId': distributorId,
+              'salesmanId': salesmanId,
+              'groupingMode': groupingMode,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      final body = response.body.trim().isEmpty
+          ? <String, dynamic>{}
+          : json.decode(response.body);
+      final ok = response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          body is Map &&
+          body['success'] == true;
+      final msg = body is Map
+          ? (body['message'] ?? (ok ? 'Load assigned' : 'Assignment failed'))
+              .toString()
+          : 'HTTP ${response.statusCode}';
+      if (ok) {
+        _memoryCache.invalidateWhere(
+          (k) =>
+              k.startsWith('loads:$distributorId:') ||
+              k == 'load_recon:$loadId',
+        );
+      } else {
+        _recordFailure(
+          endpoint: uri.toString(),
+          method: 'PUT',
+          statusCode: response.statusCode,
+          message: msg,
+          responseBody: response.body,
+          distributorId: distributorId,
+        );
+      }
+      return (
+        success: ok,
+        message: msg,
+        assignedAt: (body is Map && body['assignedAt'] != null)
+            ? DateTime.tryParse(body['assignedAt'].toString())
+            : null,
+      );
+    } catch (e) {
+      return (success: false, message: e.toString(), assignedAt: null);
+    }
+  }
+
+  /// Fetches bill-by-bill payment reconciliation for a single Load Delivery.
+  Future<Map<String, dynamic>?> fetchLoadReconciliation({
+    required String loadId,
+    required String distributorId,
+    required String token,
+    bool forceRefresh = false,
+  }) async {
+    if (token.isEmpty) return null;
+    final result = await _memoryCache.getOrLoad(
+      'load_recon:$loadId',
+      () async {
+        final data = await _getJson(
+          '/load-delivery/${Uri.encodeComponent(loadId)}/reconciliation',
+          query: {'distributorId': distributorId},
+          token: token,
+          distributorId: distributorId,
+          suppressFailureLog: true,
+        );
+        if (data is Map && data['success'] == true) {
+          return Map<String, dynamic>.from(data);
+        }
+        return null;
+      },
+      forceRefresh: forceRefresh,
+    );
+    return result as Map<String, dynamic>?;
+  }
+
+  /// Fetches saved route stops (`GET /api/load-delivery/:loadId/plan`) if a
+  /// salesman route plan has been created for [loadId].
+  Future<({String optimizationSource, List<Map<String, dynamic>> stops})>
+      fetchLoadRoutePlan({
+    required String loadId,
+    required String distributorId,
+    required String salesmanId,
+    required String token,
+  }) async {
+    if (token.isEmpty || salesmanId.trim().isEmpty) {
+      return (optimizationSource: '', stops: const <Map<String, dynamic>>[]);
+    }
+    try {
+      final data = await _getJson(
+        '/load-delivery/${Uri.encodeComponent(loadId)}/plan',
+        query: {
+          'distributorId': distributorId,
+          'salesmanId': salesmanId.trim(),
+        },
+        token: token,
+        distributorId: distributorId,
+        suppressFailureLog: true,
+      );
+      if (data is Map && data['success'] == true && data['stops'] is List) {
+        return (
+          optimizationSource:
+              (data['optimizationSource'] ?? 'coordinate_distance').toString(),
+          stops: (data['stops'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList(),
+        );
+      }
+    } catch (_) {}
+    return (optimizationSource: '', stops: const <Map<String, dynamic>>[]);
+  }
+
   void dispose() {
     _client.close();
   }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../data/models/monitor_models.dart';
 import '../../core/app_theme.dart';
 import '../../core/shared_widgets.dart';
+import '../reports/daily_digest_sheet.dart';
 
 enum DashboardRange { today, sevenDays, thirtyDays, allTime }
 
@@ -18,6 +19,7 @@ class DashboardScreen extends StatefulWidget {
     required this.onOpenErrorCenter,
     required this.onOpenErrorDetail,
     required this.onOpenDistributor,
+    this.onOpenLoadDelivery,
   });
 
   final MonitorSnapshot snapshot;
@@ -29,6 +31,7 @@ class DashboardScreen extends StatefulWidget {
   final VoidCallback onOpenErrorCenter;
   final ValueChanged<MonitorErrorRecord> onOpenErrorDetail;
   final ValueChanged<DistributorRecord> onOpenDistributor;
+  final VoidCallback? onOpenLoadDelivery;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -208,6 +211,121 @@ class _DashboardScreenState extends State<DashboardScreen>
                 onOpenSync: widget.onOpenSyncActivity,
                 onOpenErrors: widget.onOpenErrorCenter,
                 onOpenSalesmen: () => widget.onNavigateTab(2),
+              ),
+              if (widget.onOpenLoadDelivery != null) ...[
+                const SizedBox(height: 10),
+                SectionCard(
+                  onTap: widget.onOpenLoadDelivery,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: AppColors.cyanTint,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(
+                          Icons.local_shipping_rounded,
+                          color: AppColors.teal,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Load Delivery Dispatch',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${snap.loadDeliveryUsersCount} of ${snap.totalDistributors} distributors active • ${snap.totalLoadsCount} loads (${snap.unassignedLoadsCount} unassigned)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: AppColors.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              SectionCard(
+                onTap: () => showDailyDigestSheet(context, snap),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: AppColors.greenTint,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: const Icon(
+                        Icons.chat_rounded,
+                        color: AppColors.green,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Daily WhatsApp Digest',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Share ${snap.activeDistributors} active distributors, orders & ${snap.openErrorCount} alerts',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const StatusPill(
+                      label: 'Send →',
+                      color: AppColors.green,
+                      backgroundColor: AppColors.greenTint,
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 14),
 
@@ -1242,6 +1360,12 @@ class _RecentActivityCard extends StatelessWidget {
           icon: Icons.warning_rounded,
           color: AppColors.red,
           tint: AppColors.redTint,
+        );
+      case ActivityKind.loadDelivery:
+        return (
+          icon: Icons.local_shipping_rounded,
+          color: AppColors.teal,
+          tint: AppColors.cyanTint,
         );
     }
   }

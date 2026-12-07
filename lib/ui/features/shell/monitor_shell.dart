@@ -8,7 +8,9 @@ import '../distributors/distributor_details_screen.dart';
 import '../distributors/distributors_screen.dart';
 import '../errors/error_center_screen.dart';
 import '../errors/error_details_screen.dart';
+import '../load_delivery/load_delivery_screen.dart';
 import '../orders/orders_screen.dart';
+import '../reports/daily_digest_sheet.dart';
 import '../salesmen/salesman_details_screen.dart';
 import '../salesmen/salesmen_screen.dart';
 import '../stock/stock_screen.dart';
@@ -183,6 +185,7 @@ class _MonitorShellState extends State<MonitorShell> {
         onOpenErrorDetail: (err) => _openErrorDetail(context, err),
         onOpenDistributor: (dist) =>
             _openDistributorDetail(context, dist, snap),
+        onOpenLoadDelivery: () => _openLoadDelivery(context, snap),
       ),
       DistributorsScreen(
         snapshot: snap,
@@ -212,6 +215,12 @@ class _MonitorShellState extends State<MonitorShell> {
           onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
           embedded: true,
         ),
+        LoadDeliveryScreen(
+          snapshot: snap,
+          repository: widget.repository,
+          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+          embedded: true,
+        ),
         SyncActivityScreen(
           snapshot: snap,
           onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
@@ -230,6 +239,7 @@ class _MonitorShellState extends State<MonitorShell> {
         _MoreHubView(
           snapshot: snap,
           onOpenStock: () => _openStock(context, snap),
+          onOpenLoadDelivery: () => _openLoadDelivery(context, snap),
           onOpenSyncActivity: () => _openSyncActivity(context, snap),
           onOpenErrorCenter: () => _openErrorCenter(context, snap),
           onLinkDistributor: () => _showLinkDistributorDialog(context),
@@ -271,6 +281,16 @@ class _MonitorShellState extends State<MonitorShell> {
           icon: Icon(Icons.warehouse_outlined),
           selectedIcon: Icon(Icons.warehouse_rounded),
           label: Text('Stock'),
+        ),
+        NavigationRailDestination(
+          icon: Badge(
+            isLabelVisible: snap.unassignedLoadsCount > 0,
+            label: Text('${snap.unassignedLoadsCount}'),
+            backgroundColor: AppColors.amber,
+            child: const Icon(Icons.local_shipping_outlined),
+          ),
+          selectedIcon: const Icon(Icons.local_shipping_rounded),
+          label: const Text('Loads'),
         ),
         const NavigationRailDestination(
           icon: Icon(Icons.sync_outlined),
@@ -356,6 +376,11 @@ class _MonitorShellState extends State<MonitorShell> {
           ),
           onOpenError: (err) => _openErrorDetail(context, err),
           onProbeDownload: widget.repository.probeOrderDownload,
+          onOpenLoadDelivery: () => _openLoadDelivery(
+            context,
+            snap,
+            distributorId: dist.distributorId,
+          ),
         ),
       ),
     );
@@ -393,6 +418,23 @@ class _MonitorShellState extends State<MonitorShell> {
     );
   }
 
+  void _openLoadDelivery(
+    BuildContext context,
+    MonitorSnapshot snap, {
+    String? distributorId,
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LoadDeliveryScreen(
+          snapshot: snap,
+          repository: widget.repository,
+          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+          initialDistributorId: distributorId,
+        ),
+      ),
+    );
+  }
+
   void _openSyncActivity(
     BuildContext context,
     MonitorSnapshot snap, {
@@ -423,10 +465,26 @@ class _MonitorShellState extends State<MonitorShell> {
   }
 
   void _openErrorDetail(BuildContext context, MonitorErrorRecord error) {
+    final snap = widget.repository.snapshot;
+    final distPhone = snap?.distributors
+        .where((d) => d.distributorId == error.distributorId)
+        .map((d) => d.phone)
+        .firstOrNull;
+    final smPhone = (error.salesmanCode != null && error.salesmanCode!.isNotEmpty)
+        ? snap?.salesmen
+            .where((s) =>
+                s.distributorId == error.distributorId &&
+                s.salesmanCode == error.salesmanCode)
+            .map((s) => s.phone)
+            .firstOrNull
+        : null;
+
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ErrorDetailsScreen(
           error: error,
+          distributorPhone: distPhone,
+          salesmanPhone: smPhone,
           onToggleResolved: () =>
               widget.repository.toggleErrorResolved(error.id),
           onRerunChecks: () =>
@@ -561,6 +619,7 @@ class _MoreHubView extends StatelessWidget {
   const _MoreHubView({
     required this.snapshot,
     required this.onOpenStock,
+    required this.onOpenLoadDelivery,
     required this.onOpenSyncActivity,
     required this.onOpenErrorCenter,
     required this.onLinkDistributor,
@@ -569,6 +628,7 @@ class _MoreHubView extends StatelessWidget {
 
   final MonitorSnapshot snapshot;
   final VoidCallback onOpenStock;
+  final VoidCallback onOpenLoadDelivery;
   final VoidCallback onOpenSyncActivity;
   final VoidCallback onOpenErrorCenter;
   final VoidCallback onLinkDistributor;
@@ -590,6 +650,16 @@ class _MoreHubView extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         _HubTile(
+          icon: Icons.chat_rounded,
+          color: AppColors.green,
+          tint: AppColors.greenTint,
+          title: 'Daily WhatsApp Digest',
+          subtitle:
+              'Preview, copy & send today\'s distributor orders, pending downloads & alerts on WhatsApp.',
+          onTap: () => showDailyDigestSheet(context, snapshot),
+        ),
+        const SizedBox(height: 10),
+        _HubTile(
           icon: Icons.warehouse_rounded,
           color: AppColors.cyan,
           tint: AppColors.cyanTint,
@@ -597,6 +667,19 @@ class _MoreHubView extends StatelessWidget {
           subtitle:
               'Track SKU stock quantities, out-of-stock alerts & last desktop stock sync across every distributor.',
           onTap: onOpenStock,
+        ),
+        const SizedBox(height: 10),
+        _HubTile(
+          icon: Icons.local_shipping_rounded,
+          color: AppColors.teal,
+          tint: AppColors.cyanTint,
+          title: 'Load Delivery Monitor',
+          subtitle:
+              '${snapshot.loadDeliveryUsersCount} distributor(s) using • Track dispatch loads, assign salesmen & reconcile bills.',
+          badge: snapshot.unassignedLoadsCount > 0
+              ? '${snapshot.unassignedLoadsCount}'
+              : null,
+          onTap: onOpenLoadDelivery,
         ),
         const SizedBox(height: 10),
         _HubTile(

@@ -17,6 +17,9 @@ class SnapshotSerializer {
       'activities': s.activities.take(120).map(_activityToJson).toList(),
       'syncSummaries': s.syncSummaries.map(_syncToJson).toList(),
       'errors': s.errors.take(150).map(_errorToJson).toList(),
+      'loadDeliveries': s.loadDeliveries.take(80).map(_loadToJson).toList(),
+      'loadAdoptionSummaries':
+          s.loadAdoptionSummaries.map(_adoptionToJson).toList(),
     };
   }
 
@@ -57,6 +60,15 @@ class SnapshotSerializer {
                 resolvedErrorIds: resolvedErrorIds,
               ))
           .toList();
+      final loadDeliveries = (j['loadDeliveries'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => _loadFromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final loadAdoptionSummaries =
+          (j['loadAdoptionSummaries'] as List? ?? const [])
+              .whereType<Map>()
+              .map((e) => _adoptionFromJson(Map<String, dynamic>.from(e)))
+              .toList();
 
       return MonitorSnapshot(
         isDemoMode: j['isDemoMode'] == true,
@@ -71,6 +83,8 @@ class SnapshotSerializer {
         activities: activities,
         syncSummaries: syncSummaries,
         errors: errors,
+        loadDeliveries: loadDeliveries,
+        loadAdoptionSummaries: loadAdoptionSummaries,
         authenticatedDistributorTokens: tokens,
       );
     } catch (_) {
@@ -437,4 +451,86 @@ class SnapshotSerializer {
       isResolved: resolvedErrorIds.contains(id),
     );
   }
+
+  static Map<String, dynamic> _loadToJson(LoadDeliveryRecord l) => {
+        'id': l.id,
+        'distributorId': l.distributorId,
+        'distributorName': l.distributorName,
+        'loadSeries': l.loadSeries,
+        'loadNo': l.loadNo,
+        'uploadedAt': l.uploadedAt?.toIso8601String(),
+        'assignedSalesmanId': l.assignedSalesmanId,
+        'assignedSalesmanName': l.assignedSalesmanName,
+        'assignedAt': l.assignedAt?.toIso8601String(),
+        'assignmentStatus': l.assignmentStatus,
+        'groupingMode': l.groupingMode,
+        'bills': l.bills
+            .map((b) => {
+                  'TrnSeries': b.trnSeries,
+                  'TrnNo': b.trnNo,
+                  'SysAcCode': b.sysAcCode,
+                  'AcName': b.acName,
+                  'BillAmount': b.billAmount,
+                  'CompanyId': b.companyId,
+                  'CompanyName': b.companyName,
+                  'RouteId': b.routeId,
+                  'RouteName': b.routeName,
+                  'GeoLatitude': b.geoLatitude,
+                  'GeoLongitude': b.geoLongitude,
+                  'delivery_status': b.deliveryStatus,
+                  'delivered_at': b.deliveredAt?.toIso8601String(),
+                  'payment_status': b.paymentStatus,
+                  'paid_amount': b.paidAmount,
+                  'balance_amount': b.balanceAmount,
+                  'delivery_exception': b.deliveryExceptionReason,
+                  'distance_from_store_meters': b.distanceFromStoreMeters,
+                })
+            .toList(),
+      };
+
+  static LoadDeliveryRecord _loadFromJson(Map<String, dynamic> j) =>
+      LoadDeliveryRecord.fromJson(
+        j,
+        distributorId: (j['distributorId'] ?? '').toString(),
+        distributorName: (j['distributorName'] ?? '').toString(),
+      );
+
+  static Map<String, dynamic> _adoptionToJson(LoadDeliveryAdoptionSummary a) =>
+      {
+        'distributorId': a.distributorId,
+        'distributorName': a.distributorName,
+        'distributorUsageTier': a.distributorUsageTier.index,
+        'hasLoadDeliveryToken': a.hasLoadDeliveryToken,
+        'loadsCount': a.loadsCount,
+        'assignedLoadsCount': a.assignedLoadsCount,
+        'unassignedLoadsCount': a.unassignedLoadsCount,
+        'totalBillsCount': a.totalBillsCount,
+        'deliveredBillsCount': a.deliveredBillsCount,
+        'totalLoadAmount': a.totalLoadAmount,
+        'loadPaymentsCount': a.loadPaymentsCount,
+        'loadPaymentTotal': a.loadPaymentTotal,
+        'distinctLoadsFromPayments': a.distinctLoadsFromPayments,
+        'lastLoadActivityAt': a.lastLoadActivityAt?.toIso8601String(),
+      };
+
+  static LoadDeliveryAdoptionSummary _adoptionFromJson(
+          Map<String, dynamic> j) =>
+      LoadDeliveryAdoptionSummary(
+        distributorId: (j['distributorId'] ?? '').toString(),
+        distributorName: (j['distributorName'] ?? '').toString(),
+        distributorUsageTier: DistributorUsageTier.values[
+            parseInt(j['distributorUsageTier'])
+                .clamp(0, DistributorUsageTier.values.length - 1)],
+        hasLoadDeliveryToken: j['hasLoadDeliveryToken'] == true,
+        loadsCount: parseInt(j['loadsCount']),
+        assignedLoadsCount: parseInt(j['assignedLoadsCount']),
+        unassignedLoadsCount: parseInt(j['unassignedLoadsCount']),
+        totalBillsCount: parseInt(j['totalBillsCount']),
+        deliveredBillsCount: parseInt(j['deliveredBillsCount']),
+        totalLoadAmount: parseDouble(j['totalLoadAmount']),
+        loadPaymentsCount: parseInt(j['loadPaymentsCount']),
+        loadPaymentTotal: parseDouble(j['loadPaymentTotal']),
+        distinctLoadsFromPayments: parseInt(j['distinctLoadsFromPayments']),
+        lastLoadActivityAt: parseFlexDate(j['lastLoadActivityAt']),
+      );
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../data/services/support_actions.dart';
 import 'app_theme.dart';
 
 /// Debounces rapid text changes (e.g. search queries) to keep scrolling & typing silky smooth.
@@ -841,6 +842,109 @@ class BrandLogo extends StatelessWidget {
           child: const Icon(Icons.hub_rounded, color: Colors.white),
         ),
       ),
+    );
+  }
+}
+
+/// Reusable 1-Tap Call + WhatsApp follow-up action buttons.
+class SupportContactButtons extends StatelessWidget {
+  const SupportContactButtons({
+    super.key,
+    required this.phone,
+    required this.whatsappMessage,
+    this.contactName,
+    this.compact = false,
+    this.expand = false,
+  });
+
+  final String phone;
+  final String whatsappMessage;
+  final String? contactName;
+  final bool compact;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPhone = SupportActions.normalizeDialPhone(phone).isNotEmpty;
+
+    final callBtn = OutlinedButton.icon(
+      onPressed: hasPhone
+          ? () => SupportActions.dialPhone(
+                context,
+                phone,
+                contactName: contactName,
+              )
+          : null,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppColors.primary,
+        side: BorderSide(
+          color: hasPhone
+              ? AppColors.primary.withValues(alpha: 0.35)
+              : AppColors.border,
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 10 : 12,
+          vertical: compact ? 6 : 10,
+        ),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: Icon(Icons.call_outlined, size: compact ? 14 : 17),
+      label: Text(
+        hasPhone ? 'Call' : 'No Phone',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: compact ? 11.5 : 12.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+
+    final waBtn = FilledButton.icon(
+      onPressed: () => SupportActions.openWhatsApp(
+        context,
+        phone: hasPhone ? phone : null,
+        message: whatsappMessage,
+        contactName: contactName,
+      ),
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFF16A34A),
+        foregroundColor: Colors.white,
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 10 : 12,
+          vertical: compact ? 6 : 10,
+        ),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: Icon(Icons.chat_rounded, size: compact ? 14 : 17),
+      label: Text(
+        'WhatsApp',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: compact ? 11.5 : 12.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+
+    if (expand) {
+      return Row(
+        children: [
+          Expanded(child: callBtn),
+          const SizedBox(width: 10),
+          Expanded(child: waBtn),
+        ],
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [callBtn, waBtn],
     );
   }
 }

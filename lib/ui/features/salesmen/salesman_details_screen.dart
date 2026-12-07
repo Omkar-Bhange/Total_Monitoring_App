@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../data/models/monitor_models.dart';
 import '../../../data/repositories/monitor_repository.dart';
+import '../../../data/services/support_actions.dart';
 import '../../core/app_theme.dart';
 import '../../core/shared_widgets.dart';
 
@@ -471,6 +472,16 @@ class _SalesmanDetailsScreenState extends State<SalesmanDetailsScreen> {
                         _InfoRow(
                           'Added On',
                           Formatters.dateTime(salesman.createdAt),
+                        ),
+                        const SizedBox(height: 10),
+                        SupportContactButtons(
+                          phone: salesman.phone,
+                          whatsappMessage:
+                              DailyDigestBuilder.buildSalesmanFollowUpMessage(
+                            salesman,
+                          ),
+                          contactName: salesman.name,
+                          expand: true,
                         ),
                       ],
                     ),

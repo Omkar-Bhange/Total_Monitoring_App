@@ -754,6 +754,12 @@ class _TimelineEventRow extends StatelessWidget {
           color: AppColors.red,
           tint: AppColors.redTint,
         );
+      case ActivityKind.loadDelivery:
+        return (
+          icon: Icons.local_shipping_rounded,
+          color: AppColors.teal,
+          tint: AppColors.cyanTint,
+        );
     }
   }
 }

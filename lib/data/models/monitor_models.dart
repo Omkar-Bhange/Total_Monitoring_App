@@ -637,6 +637,7 @@ enum ActivityKind {
   salesmanAdded,
   distributorActivated,
   syncError,
+  loadDelivery,
 }
 
 class ActivityEvent {
@@ -815,6 +816,378 @@ class SyncDistributorSummary {
   });
 }
 
+class LoadDeliveryBill {
+  final String trnSeries;
+  final int trnNo;
+  final String sysAcCode;
+  final String acName;
+  final double billAmount;
+  final String companyId;
+  final String companyName;
+  final String routeId;
+  final String routeName;
+  final String geoLatitude;
+  final String geoLongitude;
+  final String deliveryStatus;
+  final DateTime? deliveredAt;
+  final String paymentStatus;
+  final double paidAmount;
+  final double balanceAmount;
+  final String? deliveryExceptionReason;
+  final double? distanceFromStoreMeters;
+
+  const LoadDeliveryBill({
+    required this.trnSeries,
+    required this.trnNo,
+    required this.sysAcCode,
+    required this.acName,
+    required this.billAmount,
+    this.companyId = '',
+    this.companyName = '',
+    this.routeId = '',
+    this.routeName = '',
+    this.geoLatitude = '',
+    this.geoLongitude = '',
+    this.deliveryStatus = 'pending',
+    this.deliveredAt,
+    this.paymentStatus = 'unpaid',
+    this.paidAmount = 0,
+    this.balanceAmount = 0,
+    this.deliveryExceptionReason,
+    this.distanceFromStoreMeters,
+  });
+
+  String get billNumber => '$trnSeries/$trnNo';
+
+  bool get isDelivered {
+    final s = deliveryStatus.toLowerCase();
+    return s == 'completed' || s == 'delivered';
+  }
+
+  bool get hasValidGps {
+    final lat = double.tryParse(geoLatitude.trim());
+    final lng = double.tryParse(geoLongitude.trim());
+    if (lat == null || lng == null) return false;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+    return !(lat == 0 && lng == 0);
+  }
+
+  factory LoadDeliveryBill.fromJson(Map<String, dynamic> json) {
+    final billAmt = parseDouble(json['BillAmount'] ?? json['billAmount']);
+    final paid = parseDouble(json['paid_amount'] ?? json['received']);
+    final bal = json['balance_amount'] != null
+        ? parseDouble(json['balance_amount'])
+        : (json['remaining'] != null
+            ? parseDouble(json['remaining'])
+            : (billAmt - paid).clamp(0.0, double.infinity));
+    final exc = json['delivery_exception'];
+    String? excReason;
+    if (exc is Map && exc['reason'] != null) {
+      excReason = exc['reason'].toString();
+    } else if (exc is String && exc.trim().isNotEmpty) {
+      excReason = exc.trim();
+    }
+
+    final rawPayStatus =
+        (json['payment_status'] ?? json['paymentStatus'] ?? '').toString().trim().toLowerCase();
+    final computedPayStatus = rawPayStatus.isNotEmpty
+        ? rawPayStatus
+        : (bal <= 0 ? 'paid' : (paid > 0 ? 'partial' : 'unpaid'));
+
+    return LoadDeliveryBill(
+      trnSeries: (json['TrnSeries'] ?? json['trnSeries'] ?? '').toString().trim(),
+      trnNo: parseInt(json['TrnNo'] ?? json['trnNo']),
+      sysAcCode: (json['SysAcCode'] ?? json['sysAcCode'] ?? '').toString().trim(),
+      acName: (json['AcName'] ?? json['acName'] ?? 'Customer').toString().trim(),
+      billAmount: billAmt,
+      companyId: (json['CompanyId'] ?? json['companyId'] ?? '').toString().trim(),
+      companyName: (json['CompanyName'] ?? json['companyName'] ?? '').toString().trim(),
+      routeId: (json['RouteId'] ?? json['routeId'] ?? '').toString().trim(),
+      routeName: (json['RouteName'] ?? json['routeName'] ?? '').toString().trim(),
+      geoLatitude: (json['GeoLatitude'] ?? json['geoLatitude'] ?? '').toString().trim(),
+      geoLongitude: (json['GeoLongitude'] ?? json['geoLongitude'] ?? '').toString().trim(),
+      deliveryStatus: (json['delivery_status'] ?? json['deliveryStatus'] ?? 'pending')
+          .toString()
+          .trim()
+          .toLowerCase(),
+      deliveredAt: parseFlexDate(json['delivered_at'] ?? json['deliveredAt']),
+      paymentStatus: computedPayStatus,
+      paidAmount: paid,
+      balanceAmount: bal,
+      deliveryExceptionReason: excReason,
+      distanceFromStoreMeters: json['distance_from_store_meters'] != null
+          ? parseDouble(json['distance_from_store_meters'])
+          : null,
+    );
+  }
+}
+
+class LoadDeliveryRecord {
+  final String id;
+  final String distributorId;
+  final String distributorName;
+  final String loadSeries;
+  final int loadNo;
+  final DateTime? uploadedAt;
+  final String? assignedSalesmanId;
+  final String? assignedSalesmanName;
+  final DateTime? assignedAt;
+  final String assignmentStatus; // 'assigned' | 'unassigned'
+  final String groupingMode; // 'none' | 'company' | 'route' | 'company_route'
+  final List<LoadDeliveryBill> bills;
+
+  const LoadDeliveryRecord({
+    required this.id,
+    required this.distributorId,
+    required this.distributorName,
+    required this.loadSeries,
+    required this.loadNo,
+    this.uploadedAt,
+    this.assignedSalesmanId,
+    this.assignedSalesmanName,
+    this.assignedAt,
+    this.assignmentStatus = 'unassigned',
+    this.groupingMode = 'none',
+    this.bills = const [],
+  });
+
+  String get loadCode =>
+      loadSeries.isNotEmpty ? '$loadSeries-$loadNo' : 'LOAD-$loadNo';
+
+  bool get isAssigned =>
+      assignmentStatus.toLowerCase() == 'assigned' &&
+      (assignedSalesmanId?.trim().isNotEmpty ?? false);
+
+  int get totalBills => bills.length;
+  int get deliveredBills => bills.where((b) => b.isDelivered).length;
+  int get pendingBills => totalBills - deliveredBills;
+  bool get isCompleted => totalBills > 0 && pendingBills == 0;
+  double get deliveryProgress =>
+      totalBills == 0 ? 0.0 : deliveredBills / totalBills;
+
+  double get totalAmount =>
+      bills.fold<double>(0, (sum, b) => sum + b.billAmount);
+  double get collectedAmount =>
+      bills.fold<double>(0, (sum, b) => sum + b.paidAmount);
+  double get remainingAmount =>
+      bills.fold<double>(0, (sum, b) => sum + b.balanceAmount);
+
+  int get missingGpsCount => bills.where((b) => !b.hasValidGps).length;
+  int get exceptionCount =>
+      bills.where((b) => (b.deliveryExceptionReason ?? '').isNotEmpty).length;
+
+  List<String> get routes => bills
+      .map((b) => b.routeName)
+      .where((r) => r.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
+
+  List<String> get companies => bills
+      .map((b) => b.companyName)
+      .where((c) => c.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
+
+  factory LoadDeliveryRecord.fromJson(
+    Map<String, dynamic> json, {
+    required String distributorId,
+    required String distributorName,
+  }) {
+    final rawBills = json['bills'];
+    final parsedBills = rawBills is List
+        ? rawBills
+            .whereType<Map>()
+            .map((e) => LoadDeliveryBill.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <LoadDeliveryBill>[];
+
+    final smId = json['assignedSalesmanId']?.toString().trim();
+    return LoadDeliveryRecord(
+      id: (json['_id'] ?? json['id'] ?? '').toString(),
+      distributorId:
+          (json['distributorId'] ?? json['distributor_id'] ?? distributorId)
+              .toString(),
+      distributorName: distributorName,
+      loadSeries: (json['LoadSeries'] ?? json['loadSeries'] ?? '').toString().trim(),
+      loadNo: parseInt(json['LoadNo'] ?? json['loadNo']),
+      uploadedAt: parseFlexDate(json['uploadedAt']),
+      assignedSalesmanId: (smId == null || smId.isEmpty) ? null : smId,
+      assignedSalesmanName: json['assignedSalesmanName']?.toString(),
+      assignedAt: parseFlexDate(json['assignedAt']),
+      assignmentStatus: (json['assignmentStatus'] ??
+              ((smId != null && smId.isNotEmpty) ? 'assigned' : 'unassigned'))
+          .toString()
+          .toLowerCase(),
+      groupingMode: (json['groupingMode'] ?? 'none').toString(),
+      bills: parsedBills,
+    );
+  }
+
+  LoadDeliveryRecord copyWith({
+    String? assignedSalesmanId,
+    String? assignedSalesmanName,
+    DateTime? assignedAt,
+    String? assignmentStatus,
+    String? groupingMode,
+  }) {
+    return LoadDeliveryRecord(
+      id: id,
+      distributorId: distributorId,
+      distributorName: distributorName,
+      loadSeries: loadSeries,
+      loadNo: loadNo,
+      uploadedAt: uploadedAt,
+      assignedSalesmanId: assignedSalesmanId ?? this.assignedSalesmanId,
+      assignedSalesmanName: assignedSalesmanName ?? this.assignedSalesmanName,
+      assignedAt: assignedAt ?? this.assignedAt,
+      assignmentStatus: assignmentStatus ?? this.assignmentStatus,
+      groupingMode: groupingMode ?? this.groupingMode,
+      bills: bills,
+    );
+  }
+}
+
+class LoadDeliveryAdoptionSummary {
+  final String distributorId;
+  final String distributorName;
+  final DistributorUsageTier distributorUsageTier;
+  final bool hasLoadDeliveryToken;
+  final int loadsCount;
+  final int assignedLoadsCount;
+  final int unassignedLoadsCount;
+  final int totalBillsCount;
+  final int deliveredBillsCount;
+  final double totalLoadAmount;
+  final int loadPaymentsCount;
+  final double loadPaymentTotal;
+  final int distinctLoadsFromPayments;
+  final DateTime? lastLoadActivityAt;
+
+  const LoadDeliveryAdoptionSummary({
+    required this.distributorId,
+    required this.distributorName,
+    this.distributorUsageTier = DistributorUsageTier.active,
+    this.hasLoadDeliveryToken = false,
+    this.loadsCount = 0,
+    this.assignedLoadsCount = 0,
+    this.unassignedLoadsCount = 0,
+    this.totalBillsCount = 0,
+    this.deliveredBillsCount = 0,
+    this.totalLoadAmount = 0,
+    this.loadPaymentsCount = 0,
+    this.loadPaymentTotal = 0,
+    this.distinctLoadsFromPayments = 0,
+    this.lastLoadActivityAt,
+  });
+
+  bool get isUsingLoadDelivery =>
+      loadsCount > 0 || loadPaymentsCount > 0 || distinctLoadsFromPayments > 0;
+}
+
+class LoadReconciliationReport {
+  final String loadId;
+  final double totalLoadAmount;
+  final double totalReceived;
+  final double totalRemaining;
+  final double cashReceived;
+  final double chequeReceived;
+  final double upiReceived;
+  final double bankTransferReceived;
+  final int totalBills;
+  final int paidBills;
+  final int partialBills;
+  final int unpaidBills;
+  final List<LoadDeliveryBill> bills;
+
+  const LoadReconciliationReport({
+    required this.loadId,
+    required this.totalLoadAmount,
+    required this.totalReceived,
+    required this.totalRemaining,
+    required this.cashReceived,
+    required this.chequeReceived,
+    required this.upiReceived,
+    required this.bankTransferReceived,
+    required this.totalBills,
+    required this.paidBills,
+    required this.partialBills,
+    required this.unpaidBills,
+    this.bills = const [],
+  });
+
+  factory LoadReconciliationReport.fromJson(
+    String loadId,
+    Map<String, dynamic> json,
+  ) {
+    final s = json['summary'] is Map
+        ? Map<String, dynamic>.from(json['summary'] as Map)
+        : const <String, dynamic>{};
+    final rawBills = json['bills'] is List ? json['bills'] as List : const [];
+    final bills = rawBills
+        .whereType<Map>()
+        .map((e) => LoadDeliveryBill.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return LoadReconciliationReport(
+      loadId: loadId,
+      totalLoadAmount: parseDouble(s['totalLoadAmount']),
+      totalReceived: parseDouble(s['totalReceived']),
+      totalRemaining: parseDouble(s['totalRemaining']),
+      cashReceived: parseDouble(s['cashReceived']),
+      chequeReceived: parseDouble(s['chequeReceived']),
+      upiReceived: parseDouble(s['upiReceived']),
+      bankTransferReceived: parseDouble(s['bankTransferReceived']),
+      totalBills: parseInt(s['totalBills']),
+      paidBills: parseInt(s['paidBills']),
+      partialBills: parseInt(s['partialBills']),
+      unpaidBills: parseInt(s['unpaidBills']),
+      bills: bills,
+    );
+  }
+}
+
+class LoadRoutePlanStop {
+  final int sequence;
+  final String customerId;
+  final String name;
+  final double? latitude;
+  final double? longitude;
+  final String locationStatus;
+  final String status;
+  final bool inProgress;
+  final List<String> billIds;
+
+  const LoadRoutePlanStop({
+    required this.sequence,
+    required this.customerId,
+    required this.name,
+    this.latitude,
+    this.longitude,
+    this.locationStatus = 'needs_correction',
+    this.status = 'pending',
+    this.inProgress = false,
+    this.billIds = const [],
+  });
+
+  factory LoadRoutePlanStop.fromJson(Map<String, dynamic> json) {
+    return LoadRoutePlanStop(
+      sequence: parseInt(json['sequence']),
+      customerId: (json['customerId'] ?? '').toString(),
+      name: (json['name'] ?? 'Outlet').toString(),
+      latitude: json['latitude'] != null ? parseDouble(json['latitude']) : null,
+      longitude:
+          json['longitude'] != null ? parseDouble(json['longitude']) : null,
+      locationStatus: (json['locationStatus'] ?? 'needs_correction').toString(),
+      status: (json['status'] ?? 'pending').toString(),
+      inProgress: json['inProgress'] == true,
+      billIds: (json['billIds'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+    );
+  }
+}
+
 class MonitorSnapshot {
   final bool isDemoMode;
   final bool backendHealthy;
@@ -828,6 +1201,8 @@ class MonitorSnapshot {
   final List<ActivityEvent> activities;
   final List<SyncDistributorSummary> syncSummaries;
   final List<MonitorErrorRecord> errors;
+  final List<LoadDeliveryRecord> loadDeliveries;
+  final List<LoadDeliveryAdoptionSummary> loadAdoptionSummaries;
   final Map<String, String> authenticatedDistributorTokens;
 
   const MonitorSnapshot({
@@ -843,8 +1218,16 @@ class MonitorSnapshot {
     required this.activities,
     required this.syncSummaries,
     required this.errors,
+    this.loadDeliveries = const [],
+    this.loadAdoptionSummaries = const [],
     this.authenticatedDistributorTokens = const {},
   });
+
+  int get loadDeliveryUsersCount =>
+      loadAdoptionSummaries.where((s) => s.isUsingLoadDelivery).length;
+  int get totalLoadsCount => loadDeliveries.length;
+  int get unassignedLoadsCount =>
+      loadDeliveries.where((l) => !l.isAssigned).length;
 
   int get totalDistributors => distributors.length;
   int get activeDistributors =>
@@ -885,4 +1268,30 @@ class MonitorSnapshot {
           e.isActiveAccount &&
           e.severity == ErrorSeverity.critical)
       .length;
+
+  MonitorSnapshot copyWith({
+    List<OrderRecord>? orders,
+    List<MonitorErrorRecord>? errors,
+    List<LoadDeliveryRecord>? loadDeliveries,
+    List<LoadDeliveryAdoptionSummary>? loadAdoptionSummaries,
+  }) {
+    return MonitorSnapshot(
+      isDemoMode: isDemoMode,
+      backendHealthy: backendHealthy,
+      healthLatencyMs: healthLatencyMs,
+      serverUrl: serverUrl,
+      fetchedAt: fetchedAt,
+      distributors: distributors,
+      salesmen: salesmen,
+      orders: orders ?? this.orders,
+      products: products,
+      activities: activities,
+      syncSummaries: syncSummaries,
+      errors: errors ?? this.errors,
+      loadDeliveries: loadDeliveries ?? this.loadDeliveries,
+      loadAdoptionSummaries:
+          loadAdoptionSummaries ?? this.loadAdoptionSummaries,
+      authenticatedDistributorTokens: authenticatedDistributorTokens,
+    );
+  }
 }

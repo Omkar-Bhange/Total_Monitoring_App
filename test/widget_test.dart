@@ -10,8 +10,10 @@ import 'package:total_solution_monitor/data/services/demo_data_provider.dart';
 import 'package:total_solution_monitor/data/services/monitor_api_client.dart';
 import 'package:total_solution_monitor/data/services/monitor_cache.dart';
 import 'package:total_solution_monitor/data/services/snapshot_serializer.dart';
+import 'package:total_solution_monitor/data/services/support_actions.dart';
 import 'package:total_solution_monitor/main.dart';
 import 'package:total_solution_monitor/ui/core/app_theme.dart';
+import 'package:total_solution_monitor/ui/features/errors/error_details_screen.dart';
 import 'package:total_solution_monitor/ui/features/salesmen/salesman_details_screen.dart';
 
 void main() {
@@ -508,6 +510,12 @@ void main() {
         matching: find.text('More'),
       ));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Sync & Activity Tracker'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Sync & Activity Tracker'));
       await tester.pumpAndSettle();
       expect(find.text('Desktop ERP Sync Status per Distributor'), findsOneWidget);
@@ -516,6 +524,12 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('Error Center & Traceability'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Error Center & Traceability'));
       await tester.pumpAndSettle();
       expect(
@@ -648,7 +662,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Scroll down to Salesman Orders section
-      await tester.drag(find.byType(ListView), const Offset(0, -650));
+      await tester.drag(find.byType(ListView), const Offset(0, -760));
       await tester.pumpAndSettle();
 
       expect(find.text('Salesman Orders (3)'), findsOneWidget);
@@ -657,6 +671,8 @@ void main() {
       expect(find.text('ORD-MONTH-1'), findsOneWidget);
 
       // Filter by Today
+      await tester.ensureVisible(find.text('Today (1)'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Today (1)'));
       await tester.pumpAndSettle();
       expect(find.text('ORD-TODAY-1'), findsOneWidget);
@@ -903,6 +919,338 @@ void main() {
       expect(res.orders.length, 2);
       final hist = res.orders.firstWhere((o) => o.orderNumber == 'ORD-HIST-1');
       expect(hist.isDownloaded, isTrue);
+    });
+
+    test('Load Delivery tracks distributor adoption, fetches loads, and assigns salesman',
+        () async {
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/health') {
+          return http.Response(
+            json.encode({'status': 'OK', 'mongodb': true}),
+            200,
+          );
+        }
+        if (path == '/api/login') {
+          return http.Response(
+            json.encode({
+              'success': true,
+              'token': 'dist1-tok',
+              'user': {'distributor_id': 'DIST-1', 'fullName': 'Balaji'},
+            }),
+            200,
+          );
+        }
+        if (path == '/api/distributors') {
+          return http.Response(
+            json.encode([
+              {'_id': 'd1', 'distributor_id': 'DIST-1', 'name': 'Balaji'},
+              {'_id': 'd2', 'distributor_id': 'DIST-2', 'name': 'Shree Sai'},
+              {'_id': 'd3', 'distributor_id': 'DIST-3', 'name': 'Unused Dist'},
+            ]),
+            200,
+          );
+        }
+        if (path.startsWith('/api/dashboard/stats/')) {
+          return http.Response(
+            json.encode({'summary': {}, 'recent_orders': []}),
+            200,
+          );
+        }
+        if (path.startsWith('/api/salesmen/')) {
+          return http.Response(
+            json.encode([
+              {'_id': 's1', 'salesman_id': 'SM101', 'name': 'Sagar'},
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/load-delivery/DIST-1') {
+          expect(request.headers['Authorization'], 'Bearer dist1-tok');
+          return http.Response(
+            json.encode({
+              'success': true,
+              'loads': [
+                {
+                  '_id': '675400000000000000000001',
+                  'distributorId': 'DIST-1',
+                  'LoadSeries': 'LD',
+                  'LoadNo': 901,
+                  'assignmentStatus': 'unassigned',
+                  'groupingMode': 'none',
+                  'uploadedAt': DateTime.now().toIso8601String(),
+                  'bills': [
+                    {
+                      'TrnSeries': 'INV',
+                      'TrnNo': 12,
+                      'SysAcCode': 'C1',
+                      'AcName': 'Om Medical',
+                      'BillAmount': 4200,
+                      'RouteName': 'City East',
+                      'GeoLatitude': '18.52',
+                      'GeoLongitude': '73.85',
+                      'delivery_status': 'pending',
+                    },
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path == '/api/payments/distributor/DIST-2') {
+          return http.Response(
+            json.encode([
+              {
+                'collection_id': 'PAY-L2',
+                'amount_collected': 3100,
+                'collection_date': DateTime.now().toIso8601String(),
+                'load_details': {
+                  'load_id': 'L99',
+                  'load_series': 'LD',
+                  'load_no': 99,
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/load-delivery/675400000000000000000001/assign') {
+          expect(request.method, 'PUT');
+          expect(request.headers['Authorization'], 'Bearer dist1-tok');
+          final body = json.decode(request.body) as Map<String, dynamic>;
+          expect(body['salesmanId'], 'SM101');
+          expect(body['groupingMode'], 'route');
+          return http.Response(
+            json.encode({
+              'success': true,
+              'message': 'Load assigned successfully',
+              'assignedAt': DateTime.now().toIso8601String(),
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final repo = MonitorRepository(
+        apiClient: MonitorApiClient(
+          baseUrl: 'http://localhost:3000/api',
+          httpClient: mockClient,
+        ),
+      );
+      await repo.loginWithBackend(
+        emailOrPhone: '9823044567',
+        password: 'pass',
+      );
+
+      final snap = repo.snapshot!;
+      expect(snap.loadDeliveries.length, 1);
+      expect(snap.loadDeliveries.first.loadCode, 'LD-901');
+      expect(snap.loadDeliveryUsersCount, 2); // DIST-1 (loads) + DIST-2 (payments)
+
+      final unused = snap.loadAdoptionSummaries
+          .firstWhere((a) => a.distributorId == 'DIST-3');
+      expect(unused.isUsingLoadDelivery, isFalse);
+
+      final assignRes = await repo.assignLoadToSalesman(
+        load: snap.loadDeliveries.first,
+        salesmanId: 'SM101',
+        salesmanName: 'Sagar',
+        groupingMode: 'route',
+      );
+      expect(assignRes.success, isTrue);
+      expect(repo.snapshot!.loadDeliveries.first.isAssigned, isTrue);
+      expect(repo.snapshot!.loadDeliveries.first.assignedSalesmanId, 'SM101');
+      expect(repo.snapshot!.loadDeliveries.first.groupingMode, 'route');
+    });
+
+    testWidgets('Load Delivery Monitor & Details render cleanly at 360x800 and assign loads',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final repo = MonitorRepository();
+      await repo.enterDemoMode();
+      await tester.pumpWidget(
+        TotalSolutionMonitorApp(repository: repo, allowFontFetching: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Load Delivery from Dashboard card
+      await tester.scrollUntilVisible(
+        find.text('Load Delivery Dispatch'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Load Delivery Dispatch'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Load Delivery Monitor'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('LD-1042'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('LD-1042'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('LD-1043'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('LD-1043'), findsOneWidget);
+
+      // Switch to Distributor Usage tab to see who uses Load Delivery
+      await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Distributor Usage'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('SHREE SAI DISTRIBUTORS'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('SHREE SAI DISTRIBUTORS'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('UNIQUE ENTERPRISES'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('UNIQUE ENTERPRISES'), findsOneWidget);
+
+      // Switch back to Loads & Dispatch and open LD-1042 details
+      await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Loads & Dispatch'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Bills & Reconcile').first,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Bills & Reconcile').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Load LD-1042'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Mahalaxmi Super Market'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Mahalaxmi Super Market'), findsOneWidget);
+
+      // Check Reconciliation tab
+      await tester.ensureVisible(find.text('Reconciliation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reconciliation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Payment Mode Breakdown'), findsOneWidget);
+
+      // Check Route tab
+      await tester.ensureVisible(find.textContaining('Route ('));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Route ('));
+      await tester.pumpAndSettle();
+      expect(find.text('Optimized Delivery Stops'), findsOneWidget);
+    });
+
+    test('SupportActions normalizes phones & DailyDigestBuilder formats network/error reports',
+        () {
+      expect(
+        SupportActions.normalizeDialPhone('+91 98230-44567'),
+        '+919823044567',
+      );
+      expect(
+        SupportActions.normalizeWhatsAppPhone('098230 44567'),
+        '919823044567',
+      );
+      expect(
+        SupportActions.buildTelUri('9823044567')?.toString(),
+        'tel:9823044567',
+      );
+
+      final snap = DemoDataProvider.buildSnapshot(
+        serverUrl: 'http://localhost:3000/api',
+      );
+      final digest = DailyDigestBuilder.buildNetworkDigest(snap);
+      expect(digest, contains('Total Solution ERP'));
+      expect(digest, contains('Active Distributors'));
+      expect(digest, contains('Load Delivery Dispatch'));
+      expect(digest, contains('BALAJI TRADERS'));
+
+      final errMsg = DailyDigestBuilder.buildErrorFollowUpMessage(
+        snap.errors.first,
+      );
+      expect(errMsg, contains(snap.errors.first.distributorName));
+      expect(errMsg, contains(snap.errors.first.code));
+    });
+
+    testWidgets('Daily WhatsApp Digest & 1-Tap Call/WhatsApp launch cleanly at 360x800',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final launchedUris = <Uri>[];
+      SupportActions.debugLaunchOverride = (uri) async {
+        launchedUris.add(uri);
+        return true;
+      };
+      addTearDown(() => SupportActions.debugLaunchOverride = null);
+
+      final repo = MonitorRepository();
+      await repo.enterDemoMode();
+      await tester.pumpWidget(
+        TotalSolutionMonitorApp(repository: repo, allowFontFetching: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Daily WhatsApp Digest from Dashboard
+      await tester.scrollUntilVisible(
+        find.text('Daily WhatsApp Digest'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Daily WhatsApp Digest'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Share on WhatsApp'), findsOneWidget);
+      await tester.tap(find.text('Share on WhatsApp'));
+      await tester.pumpAndSettle();
+
+      expect(launchedUris.length, 1);
+      expect(launchedUris.first.host, 'wa.me');
+      expect(
+        launchedUris.first.queryParameters['text'],
+        contains('Total Solution ERP'),
+      );
+
+      // Verify 1-Tap Call & WhatsApp on ErrorDetailsScreen
+      final snap = repo.snapshot!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.buildTheme(allowFontFetching: false),
+          home: ErrorDetailsScreen(
+            error: snap.errors.first,
+            distributorPhone: '9823044567',
+            salesmanPhone: '9823011111',
+            onToggleResolved: () async {},
+            onRerunChecks: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Call'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('WhatsApp'));
+      await tester.pumpAndSettle();
+
+      expect(launchedUris.any((u) => u.scheme == 'tel' && u.path == '9823044567'), isTrue);
+      expect(launchedUris.any((u) => u.host == 'wa.me' && u.path == '/919823044567'), isTrue);
     });
   });
 }

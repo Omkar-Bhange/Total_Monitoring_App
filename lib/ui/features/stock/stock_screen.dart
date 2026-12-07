@@ -10,12 +10,14 @@ class StockScreen extends StatefulWidget {
     super.key,
     required this.snapshot,
     required this.onRefresh,
+    this.onRefreshDistributor,
     this.initialDistributorId,
     this.embedded = false,
   });
 
   final MonitorSnapshot snapshot;
   final Future<void> Function() onRefresh;
+  final Future<void> Function(String distributorId)? onRefreshDistributor;
   final String? initialDistributorId;
   final bool embedded;
 
@@ -33,11 +35,46 @@ class _StockScreenState extends State<StockScreen> {
   String _selectedCompany = 'ALL';
   StockStatusFilter _stockFilter = StockStatusFilter.all;
   int _visibleLimit = _pageSize;
+  bool _isLoadingDistributor = false;
+  final Set<String> _autoFetchedDistributors = {};
 
   @override
   void initState() {
     super.initState();
     _selectedDistributorId = widget.initialDistributorId ?? 'ALL';
+    if (_selectedDistributorId != 'ALL') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeLoadDistributorProducts(_selectedDistributorId);
+      });
+    }
+  }
+
+  Future<void> _maybeLoadDistributorProducts(String distributorId) async {
+    if (distributorId == 'ALL' || widget.onRefreshDistributor == null) return;
+    if (_autoFetchedDistributors.contains(distributorId)) return;
+    final hasAny =
+        widget.snapshot.products.any((p) => p.distributorId == distributorId);
+    if (hasAny) return;
+    _autoFetchedDistributors.add(distributorId);
+    if (mounted) setState(() => _isLoadingDistributor = true);
+    try {
+      await widget.onRefreshDistributor!(distributorId);
+    } finally {
+      if (mounted) setState(() => _isLoadingDistributor = false);
+    }
+  }
+
+  Future<void> _handleRefresh() async {
+    if (_selectedDistributorId != 'ALL' && widget.onRefreshDistributor != null) {
+      if (mounted) setState(() => _isLoadingDistributor = true);
+      try {
+        await widget.onRefreshDistributor!(_selectedDistributorId);
+      } finally {
+        if (mounted) setState(() => _isLoadingDistributor = false);
+      }
+      return;
+    }
+    await widget.onRefresh();
   }
 
   @override
@@ -114,7 +151,7 @@ class _StockScreenState extends State<StockScreen> {
             .firstOrNull;
 
     final body = RefreshIndicator(
-      onRefresh: widget.onRefresh,
+      onRefresh: _handleRefresh,
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (hasMore &&
@@ -177,13 +214,19 @@ class _StockScreenState extends State<StockScreen> {
                             ),
                           ],
                           onChanged: (val) {
+                            final nextId = val ?? 'ALL';
                             setState(() {
-                              _selectedDistributorId = val ?? 'ALL';
+                              _selectedDistributorId = nextId;
                               _selectedCompany = 'ALL';
                               _visibleLimit = _pageSize;
                             });
+                            _maybeLoadDistributorProducts(nextId);
                           },
                         ),
+                        if (_isLoadingDistributor) ...[
+                          const SizedBox(height: 8),
+                          const LinearProgressIndicator(minHeight: 2),
+                        ],
                         if (selectedDist != null) ...[
                           const SizedBox(height: 10),
                           Row(
@@ -521,7 +564,7 @@ class _StockScreenState extends State<StockScreen> {
         children: [
           SubScreenHeaderBar(
             title: 'Distributor Stock Monitor',
-            onRefresh: widget.onRefresh,
+            onRefresh: _handleRefresh,
           ),
           Expanded(child: body),
         ],

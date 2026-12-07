@@ -881,9 +881,9 @@ class MonitorRepository extends ChangeNotifier {
     final salesmenFuture = _safe(
         () => _apiClient.fetchSalesmen(distId, forceRefresh: forceRefresh),
         fallback: const <Map<String, dynamic>>[]);
-    final productsFuture = _safe(
+    final productsFuture = _safe<List<Map<String, dynamic>>?>(
         () => _apiClient.fetchProducts(distId, forceRefresh: forceRefresh),
-        fallback: const <Map<String, dynamic>>[]);
+        fallback: null);
     final notificationsFuture = _safe(
         () => _apiClient.fetchNotifications(distId, forceRefresh: forceRefresh),
         fallback: const <Map<String, dynamic>>[]);
@@ -928,7 +928,9 @@ class MonitorRepository extends ChangeNotifier {
 
     // Validate product sync-state locally from rawProducts (mirrors server.js
     // /api/import/sync-state checks without triggering 409 console noise).
-    final productSync = _validateProductSyncLocally(rawProducts);
+    final productSync = rawProducts != null
+        ? _validateProductSyncLocally(rawProducts)
+        : const SyncStateResult(ok: true, statusCode: 200);
     const customerSync = SyncStateResult(ok: true, statusCode: 200);
 
     final summary = stats['summary'] is Map
@@ -978,14 +980,21 @@ class MonitorRepository extends ChangeNotifier {
     final orders = orderMap.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    // Parse products & compute stock + latest desktop stock update
-    final products = rawProducts
-        .map((j) => ProductStockRecord.fromJson(
-              j,
-              distributorId: distId,
-              distributorName: dist.name,
-            ))
-        .toList();
+    // Parse products & compute stock + latest desktop stock update.
+    // If product fetch timed out/failed (null), preserve previously cached
+    // products for this distributor instead of wiping them to 0.
+    final products = rawProducts != null
+        ? rawProducts
+            .map((j) => ProductStockRecord.fromJson(
+                  j,
+                  distributorId: distId,
+                  distributorName: dist.name,
+                ))
+            .toList()
+        : (_snapshot?.products
+                .where((p) => p.distributorId == distId)
+                .toList() ??
+            const <ProductStockRecord>[]);
 
     DateTime? latestStockUpdate;
     String? latestStockUpdatedBy;
@@ -1615,6 +1624,78 @@ class MonitorRepository extends ChangeNotifier {
       }
     }
     return const SyncStateResult(ok: true, statusCode: 200);
+  }
+
+  /// Refreshes products for a single distributor on demand and updates the
+  /// current snapshot without waiting for every other distributor.
+  Future<void> refreshDistributorProducts(String distributorId) async {
+    if (_isDemoMode ||
+        distributorId.isEmpty ||
+        distributorId == 'ALL' ||
+        _snapshot == null) {
+      return;
+    }
+    try {
+      final snap = _snapshot!;
+      final dist = snap.distributors
+          .where((d) => d.distributorId == distributorId)
+          .firstOrNull;
+      final distName = dist?.name ?? distributorId;
+      final rawProducts = await _apiClient.fetchProducts(
+        distributorId,
+        forceRefresh: true,
+      );
+      final freshProducts = rawProducts
+          .map((j) => ProductStockRecord.fromJson(
+                j,
+                distributorId: distributorId,
+                distributorName: distName,
+              ))
+          .toList();
+
+      var lowCount = 0;
+      var outCount = 0;
+      DateTime? latestStockUpdate;
+      String? latestUpdatedBy;
+      for (final p in freshProducts) {
+        if (p.isOutOfStock) {
+          outCount++;
+        } else if (p.isLowStock) {
+          lowCount++;
+        }
+        final uAt = p.updatedAt ?? p.createdAt;
+        if (uAt != null &&
+            (latestStockUpdate == null || uAt.isAfter(latestStockUpdate))) {
+          latestStockUpdate = uAt;
+          latestUpdatedBy = p.updatedBy.isNotEmpty ? p.updatedBy : 'sync';
+        }
+      }
+
+      final mergedProducts = [
+        ...snap.products.where((p) => p.distributorId != distributorId),
+        ...freshProducts,
+      ];
+      final updatedDistributors = snap.distributors.map((d) {
+        if (d.distributorId != distributorId) return d;
+        return d.copyWith(
+          productsCount: freshProducts.length,
+          lowStockCount: lowCount,
+          outOfStockCount: outCount,
+          lastStockUpdate: latestStockUpdate ?? d.lastStockUpdate,
+          lastStockUpdatedBy: latestUpdatedBy ?? d.lastStockUpdatedBy,
+        );
+      }).toList();
+
+      _snapshot = snap.copyWith(
+        fetchedAt: DateTime.now(),
+        distributors: updatedDistributors,
+        products: mergedProducts,
+      );
+      await _persistSnapshotCache(_snapshot!);
+      notifyListeners();
+    } catch (_) {
+      // Errors are already recorded in _apiClient.recentFailures.
+    }
   }
 }
 

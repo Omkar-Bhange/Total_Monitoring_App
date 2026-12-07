@@ -1270,7 +1270,10 @@ class MonitorSnapshot {
       .length;
 
   MonitorSnapshot copyWith({
+    DateTime? fetchedAt,
+    List<DistributorRecord>? distributors,
     List<OrderRecord>? orders,
+    List<ProductStockRecord>? products,
     List<MonitorErrorRecord>? errors,
     List<LoadDeliveryRecord>? loadDeliveries,
     List<LoadDeliveryAdoptionSummary>? loadAdoptionSummaries,
@@ -1280,11 +1283,11 @@ class MonitorSnapshot {
       backendHealthy: backendHealthy,
       healthLatencyMs: healthLatencyMs,
       serverUrl: serverUrl,
-      fetchedAt: fetchedAt,
-      distributors: distributors,
+      fetchedAt: fetchedAt ?? this.fetchedAt,
+      distributors: distributors ?? this.distributors,
       salesmen: salesmen,
       orders: orders ?? this.orders,
-      products: products,
+      products: products ?? this.products,
       activities: activities,
       syncSummaries: syncSummaries,
       errors: errors ?? this.errors,

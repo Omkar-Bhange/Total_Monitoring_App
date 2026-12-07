@@ -1252,5 +1252,108 @@ void main() {
       expect(launchedUris.any((u) => u.scheme == 'tel' && u.path == '9823044567'), isTrue);
       expect(launchedUris.any((u) => u.host == 'wa.me' && u.path == '/919823044567'), isTrue);
     });
+
+    test('SnapshotSerializer balances cached products across distributors & refreshDistributorProducts updates live',
+        () async {
+      // 1. Balanced cache retains products for every distributor even past 1200 total items.
+      final manyProducts = [
+        for (var i = 0; i < 1300; i++)
+          ProductStockRecord(
+            id: 'p1_$i',
+            distributorId: 'D1',
+            distributorName: 'Dist 1',
+            productName: 'Item $i',
+            sku: 'SKU_${i}_10_8',
+            mrp: 10,
+            price: 8,
+            stock: 10,
+          ),
+        const ProductStockRecord(
+          id: 'p2_0',
+          distributorId: 'D2',
+          distributorName: 'Dist 2',
+          productName: 'Dist 2 Item',
+          sku: 'D2_10_8',
+          mrp: 10,
+          price: 8,
+          stock: 25,
+        ),
+      ];
+      final bigSnap = MonitorSnapshot(
+        isDemoMode: false,
+        backendHealthy: true,
+        healthLatencyMs: 20,
+        serverUrl: 'http://localhost:3000/api',
+        fetchedAt: DateTime.now(),
+        distributors: const [],
+        salesmen: const [],
+        orders: const [],
+        products: manyProducts,
+        activities: const [],
+        syncSummaries: const [],
+        errors: const [],
+      );
+      final roundtrip = SnapshotSerializer.fromJson(SnapshotSerializer.toJson(bigSnap))!;
+      expect(roundtrip.products.any((p) => p.distributorId == 'D2'), isTrue);
+
+      // 2. refreshDistributorProducts fetches and updates a distributor whose products failed earlier.
+      var failD2Products = true;
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/health') {
+          return http.Response(json.encode({'status': 'OK', 'mongodb': true}), 200);
+        }
+        if (path == '/api/distributors') {
+          return http.Response(
+            json.encode([
+              {'_id': 'd1', 'distributor_id': 'D1', 'name': 'Dist 1'},
+              {'_id': 'd2', 'distributor_id': 'D2', 'name': 'Dist 2'},
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/products/D1') {
+          return http.Response(
+            json.encode([
+              {'_id': 'p1', 'distributorId': 'D1', 'productName': 'Item A', 'sku': 'A_10_8', 'mrp': 10, 'price': 8, 'stock': 5},
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/products/D2') {
+          if (failD2Products) {
+            return http.Response('timeout', 504);
+          }
+          return http.Response(
+            json.encode([
+              {'_id': 'p2', 'distributorId': 'D2', 'productName': 'Chikki', 'sku': '20_10_7', 'mrp': 10, 'price': 7, 'stock': 1189},
+            ]),
+            200,
+          );
+        }
+        if (path.startsWith('/api/dashboard/stats/')) {
+          return http.Response(json.encode({'summary': {}, 'recent_orders': []}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final repo = MonitorRepository(
+        apiClient: MonitorApiClient(
+          baseUrl: 'http://localhost:3000/api',
+          httpClient: mockClient,
+        ),
+      );
+      await repo.connectLiveMonitor();
+      expect(repo.snapshot!.products.where((p) => p.distributorId == 'D2'), isEmpty);
+
+      // Now D2 succeeds on demand without logout/login
+      failD2Products = false;
+      await repo.refreshDistributorProducts('D2');
+      final d2Products = repo.snapshot!.products.where((p) => p.distributorId == 'D2').toList();
+      expect(d2Products.length, 1);
+      expect(d2Products.first.stock, 1189);
+      final d2Record = repo.snapshot!.distributors.firstWhere((d) => d.distributorId == 'D2');
+      expect(d2Record.productsCount, 1);
+    });
   });
 }

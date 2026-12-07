@@ -13,7 +13,9 @@ class SnapshotSerializer {
       'distributors': s.distributors.map(_distToJson).toList(),
       'salesmen': s.salesmen.map(_salesmanToJson).toList(),
       'orders': s.orders.take(200).map(_orderToJson).toList(),
-      'products': s.products.take(400).map(_productToJson).toList(),
+      'products': _balancedProducts(s.products, maxTotal: 1200)
+          .map(_productToJson)
+          .toList(),
       'activities': s.activities.take(120).map(_activityToJson).toList(),
       'syncSummaries': s.syncSummaries.map(_syncToJson).toList(),
       'errors': s.errors.take(150).map(_errorToJson).toList(),
@@ -90,6 +92,32 @@ class SnapshotSerializer {
     } catch (_) {
       return null;
     }
+  }
+
+  static List<ProductStockRecord> _balancedProducts(
+    List<ProductStockRecord> products, {
+    int maxTotal = 1200,
+  }) {
+    if (products.length <= maxTotal) return products;
+    final byDist = <String, List<ProductStockRecord>>{};
+    for (final p in products) {
+      byDist.putIfAbsent(p.distributorId, () => []).add(p);
+    }
+    final result = <ProductStockRecord>[];
+    var index = 0;
+    while (result.length < maxTotal) {
+      var added = false;
+      for (final list in byDist.values) {
+        if (index < list.length) {
+          result.add(list[index]);
+          added = true;
+          if (result.length >= maxTotal) break;
+        }
+      }
+      if (!added) break;
+      index++;
+    }
+    return result;
   }
 
   static Map<String, dynamic> _distToJson(DistributorRecord d) => {

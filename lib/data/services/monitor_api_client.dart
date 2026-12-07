@@ -393,10 +393,26 @@ class MonitorApiClient {
     final result = await _memoryCache.getOrLoad(
       'products:$distributorId',
       () async {
-        final data = await _getJson(
-          '/products/${Uri.encodeComponent(distributorId)}',
-          distributorId: distributorId,
-        );
+        dynamic data;
+        Object? lastError;
+        for (var attempt = 0; attempt < 2; attempt++) {
+          try {
+            data = await _getJson(
+              '/products/${Uri.encodeComponent(distributorId)}',
+              distributorId: distributorId,
+              timeout: const Duration(seconds: 60),
+              suppressFailureLog: attempt == 0,
+            );
+            lastError = null;
+            break;
+          } catch (e) {
+            lastError = e;
+            if (attempt == 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 400));
+            }
+          }
+        }
+        if (lastError != null) throw lastError;
         if (data is List) {
           return data
               .whereType<Map>()

@@ -213,6 +213,7 @@ class _MonitorShellState extends State<MonitorShell> {
         StockScreen(
           snapshot: snap,
           onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+          onRefreshDistributor: widget.repository.refreshDistributorProducts,
           embedded: true,
         ),
         LoadDeliveryScreen(
@@ -363,24 +364,37 @@ class _MonitorShellState extends State<MonitorShell> {
   ) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DistributorDetailsScreen(
-          distributor: dist,
-          snapshot: snap,
-          onOpenSalesman: (sm) => _openSalesmanDetail(context, sm, snap),
-          onOpenStock: () =>
-              _openStock(context, snap, distributorId: dist.distributorId),
-          onOpenSyncActivity: () => _openSyncActivity(
-            context,
-            snap,
-            distributorId: dist.distributorId,
-          ),
-          onOpenError: (err) => _openErrorDetail(context, err),
-          onProbeDownload: widget.repository.probeOrderDownload,
-          onOpenLoadDelivery: () => _openLoadDelivery(
-            context,
-            snap,
-            distributorId: dist.distributorId,
-          ),
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) {
+            final latestSnap = widget.repository.snapshot ?? snap;
+            final latestDist = latestSnap.distributors
+                    .where((d) => d.distributorId == dist.distributorId)
+                    .firstOrNull ??
+                dist;
+            return DistributorDetailsScreen(
+              distributor: latestDist,
+              snapshot: latestSnap,
+              onOpenSalesman: (sm) => _openSalesmanDetail(ctx, sm, latestSnap),
+              onOpenStock: () => _openStock(
+                ctx,
+                latestSnap,
+                distributorId: latestDist.distributorId,
+              ),
+              onOpenSyncActivity: () => _openSyncActivity(
+                ctx,
+                latestSnap,
+                distributorId: latestDist.distributorId,
+              ),
+              onOpenError: (err) => _openErrorDetail(ctx, err),
+              onProbeDownload: widget.repository.probeOrderDownload,
+              onOpenLoadDelivery: () => _openLoadDelivery(
+                ctx,
+                latestSnap,
+                distributorId: latestDist.distributorId,
+              ),
+            );
+          },
         ),
       ),
     );
@@ -393,10 +407,16 @@ class _MonitorShellState extends State<MonitorShell> {
   ) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SalesmanDetailsScreen(
-          salesman: sm,
-          snapshot: snap,
-          repository: widget.repository,
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) {
+            final latestSnap = widget.repository.snapshot ?? snap;
+            return SalesmanDetailsScreen(
+              salesman: sm,
+              snapshot: latestSnap,
+              repository: widget.repository,
+            );
+          },
         ),
       ),
     );
@@ -409,10 +429,14 @@ class _MonitorShellState extends State<MonitorShell> {
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => StockScreen(
-          snapshot: snap,
-          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
-          initialDistributorId: distributorId,
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) => StockScreen(
+            snapshot: widget.repository.snapshot ?? snap,
+            onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+            onRefreshDistributor: widget.repository.refreshDistributorProducts,
+            initialDistributorId: distributorId,
+          ),
         ),
       ),
     );
@@ -425,11 +449,14 @@ class _MonitorShellState extends State<MonitorShell> {
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => LoadDeliveryScreen(
-          snapshot: snap,
-          repository: widget.repository,
-          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
-          initialDistributorId: distributorId,
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) => LoadDeliveryScreen(
+            snapshot: widget.repository.snapshot ?? snap,
+            repository: widget.repository,
+            onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+            initialDistributorId: distributorId,
+          ),
         ),
       ),
     );
@@ -442,11 +469,14 @@ class _MonitorShellState extends State<MonitorShell> {
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SyncActivityScreen(
-          snapshot: snap,
-          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
-          onOpenError: (err) => _openErrorDetail(context, err),
-          initialDistributorId: distributorId,
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) => SyncActivityScreen(
+            snapshot: widget.repository.snapshot ?? snap,
+            onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+            onOpenError: (err) => _openErrorDetail(ctx, err),
+            initialDistributorId: distributorId,
+          ),
         ),
       ),
     );
@@ -455,10 +485,13 @@ class _MonitorShellState extends State<MonitorShell> {
   void _openErrorCenter(BuildContext context, MonitorSnapshot snap) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ErrorCenterScreen(
-          snapshot: snap,
-          onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
-          onOpenError: (err) => _openErrorDetail(context, err),
+        builder: (_) => ListenableBuilder(
+          listenable: widget.repository,
+          builder: (ctx, _) => ErrorCenterScreen(
+            snapshot: widget.repository.snapshot ?? snap,
+            onRefresh: () => widget.repository.refreshAll(forceRefresh: true),
+            onOpenError: (err) => _openErrorDetail(ctx, err),
+          ),
         ),
       ),
     );

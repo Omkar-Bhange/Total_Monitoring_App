@@ -393,6 +393,10 @@ class _MonitorShellState extends State<MonitorShell> {
                 latestSnap,
                 distributorId: latestDist.distributorId,
               ),
+              onRunUploadAudit: () async {
+                await widget.repository
+                    .runDistributorUploadAudit(latestDist.distributorId);
+              },
             );
           },
         ),

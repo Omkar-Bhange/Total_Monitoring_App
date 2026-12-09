@@ -797,6 +797,9 @@ class SyncDistributorSummary {
   final String? productSyncStateMessage;
   final bool customerSyncStateOk;
   final String? customerSyncStateMessage;
+  final int productUploadIssueCount;
+  final int stockUploadIssueCount;
+  final int partyUploadIssueCount;
 
   const SyncDistributorSummary({
     required this.distributorId,
@@ -813,7 +816,13 @@ class SyncDistributorSummary {
     this.productSyncStateMessage,
     this.customerSyncStateOk = true,
     this.customerSyncStateMessage,
+    this.productUploadIssueCount = 0,
+    this.stockUploadIssueCount = 0,
+    this.partyUploadIssueCount = 0,
   });
+
+  int get totalUploadIssueCount =>
+      productUploadIssueCount + stockUploadIssueCount + partyUploadIssueCount;
 }
 
 class LoadDeliveryBill {

@@ -428,18 +428,29 @@ class MonitorApiClient {
   }
 
   Future<List<Map<String, dynamic>>> fetchCustomers(
-      String distributorId) async {
-    final data = await _getJson(
-      '/customers/${Uri.encodeComponent(distributorId)}',
-      distributorId: distributorId,
+    String distributorId, {
+    bool forceRefresh = false,
+  }) async {
+    final result = await _memoryCache.getOrLoad(
+      'customers:$distributorId',
+      () async {
+        final data = await _getJson(
+          '/customers/${Uri.encodeComponent(distributorId)}',
+          distributorId: distributorId,
+          timeout: const Duration(seconds: 45),
+        );
+        if (data is List) {
+          return data
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        return const <Map<String, dynamic>>[];
+      },
+      forceRefresh: forceRefresh,
+      ttl: const Duration(minutes: 2),
     );
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-    }
-    return const [];
+    return result as List<Map<String, dynamic>>;
   }
 
   Future<List<Map<String, dynamic>>> fetchNotifications(

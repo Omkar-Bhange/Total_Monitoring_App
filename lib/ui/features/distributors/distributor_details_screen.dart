@@ -16,6 +16,7 @@ class DistributorDetailsScreen extends StatefulWidget {
     required this.onOpenError,
     required this.onProbeDownload,
     this.onOpenLoadDelivery,
+    this.onRunUploadAudit,
   });
 
   final DistributorRecord distributor;
@@ -27,6 +28,7 @@ class DistributorDetailsScreen extends StatefulWidget {
   final Future<({bool ok, int statusCode, int? byteCount, String message})>
       Function(String distributorId) onProbeDownload;
   final VoidCallback? onOpenLoadDelivery;
+  final Future<void> Function()? onRunUploadAudit;
 
   @override
   State<DistributorDetailsScreen> createState() =>
@@ -37,6 +39,7 @@ class _DistributorDetailsScreenState extends State<DistributorDetailsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   bool _probingDownload = false;
+  bool _auditingUploads = false;
 
   @override
   void initState() {
@@ -264,7 +267,22 @@ class _DistributorDetailsScreenState extends State<DistributorDetailsScreen>
                 _StockSyncTab(
                   distributor: d,
                   products: products,
+                  errors: errors,
                   syncSummary: syncSummary,
+                  auditingUploads: _auditingUploads,
+                  onRunUploadAudit: widget.onRunUploadAudit == null
+                      ? null
+                      : () async {
+                          setState(() => _auditingUploads = true);
+                          try {
+                            await widget.onRunUploadAudit!();
+                          } finally {
+                            if (mounted) {
+                              setState(() => _auditingUploads = false);
+                            }
+                          }
+                        },
+                  onOpenError: widget.onOpenError,
                   onOpenFullStock: widget.onOpenStock,
                 ),
               ],
@@ -1035,20 +1053,169 @@ class _StockSyncTab extends StatelessWidget {
   const _StockSyncTab({
     required this.distributor,
     required this.products,
+    required this.errors,
     required this.syncSummary,
+    required this.auditingUploads,
+    required this.onRunUploadAudit,
+    required this.onOpenError,
     required this.onOpenFullStock,
   });
 
   final DistributorRecord distributor;
   final List<ProductStockRecord> products;
+  final List<MonitorErrorRecord> errors;
   final SyncDistributorSummary? syncSummary;
+  final bool auditingUploads;
+  final Future<void> Function()? onRunUploadAudit;
+  final ValueChanged<MonitorErrorRecord> onOpenError;
   final VoidCallback onOpenFullStock;
 
   @override
   Widget build(BuildContext context) {
+    final uploadErrors = errors.where((e) {
+      final type = e.technicalContext['uploadType']?.toString();
+      return type == 'product' ||
+          type == 'stock' ||
+          type == 'party' ||
+          e.category == ErrorCategory.desktopSync ||
+          e.category == ErrorCategory.stockIntegrity;
+    }).toList();
+
+    final prodCount = syncSummary?.productUploadIssueCount ?? 0;
+    final stockCount = syncSummary?.stockUploadIssueCount ?? 0;
+    final partyCount = syncSummary?.partyUploadIssueCount ?? 0;
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
       children: [
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Upload Errors (Product • Stock • Party)',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (onRunUploadAudit != null)
+                    OutlinedButton.icon(
+                      onPressed: auditingUploads ? null : onRunUploadAudit,
+                      icon: auditingUploads
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.fact_check_outlined, size: 16),
+                      label: Text(
+                        auditingUploads ? 'Auditing...' : 'Live Audit',
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _UploadStatusBadge(label: 'Product Upload', count: prodCount),
+                  _UploadStatusBadge(label: 'Stock Upload', count: stockCount),
+                  _UploadStatusBadge(label: 'Party Upload', count: partyCount),
+                ],
+              ),
+              if (uploadErrors.isEmpty) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'No Product, Stock, or Party upload issues detected for this distributor.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.green,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (uploadErrors.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          ...uploadErrors.map(
+            (err) {
+              final isCrit = err.severity == ErrorSeverity.critical;
+              final color = isCrit
+                  ? AppColors.red
+                  : (err.severity == ErrorSeverity.warning
+                      ? AppColors.amber
+                      : AppColors.primary);
+              final tint = isCrit
+                  ? AppColors.redTint
+                  : (err.severity == ErrorSeverity.warning
+                      ? AppColors.amberTint
+                      : AppColors.blueTint);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SectionCard(
+                  onTap: () => onOpenError(err),
+                  borderColor: color.withValues(alpha: 0.28),
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          StatusPill(
+                            label: err.code,
+                            color: color,
+                            backgroundColor: tint,
+                          ),
+                          const Spacer(),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: AppColors.textMuted,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        err.title,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        err.summary,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Why: ${err.rootCause}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+        const SizedBox(height: 6),
         SectionCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1135,6 +1302,24 @@ class _StockSyncTab extends StatelessWidget {
               ),
             )),
       ],
+    );
+  }
+}
+
+class _UploadStatusBadge extends StatelessWidget {
+  const _UploadStatusBadge({required this.label, required this.count});
+
+  final String label;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = count == 0;
+    return StatusPill(
+      label: ok ? '$label: OK' : '$label: $count',
+      color: ok ? AppColors.green : AppColors.red,
+      backgroundColor: ok ? AppColors.greenTint : AppColors.redTint,
+      icon: ok ? Icons.check_circle_outline : Icons.error_outline,
     );
   }
 }

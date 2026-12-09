@@ -5,6 +5,7 @@ import '../models/monitor_models.dart';
 import '../services/demo_data_provider.dart';
 import '../services/monitor_api_client.dart';
 import '../services/snapshot_serializer.dart';
+import '../services/upload_diagnostics.dart';
 
 class MonitorRepository extends ChangeNotifier {
   static const String _prefServerUrl = 'monitor_server_url';
@@ -884,6 +885,9 @@ class MonitorRepository extends ChangeNotifier {
     final productsFuture = _safe<List<Map<String, dynamic>>?>(
         () => _apiClient.fetchProducts(distId, forceRefresh: forceRefresh),
         fallback: null);
+    final customersFuture = _safe<List<Map<String, dynamic>>?>(
+        () => _apiClient.fetchCustomers(distId, forceRefresh: forceRefresh),
+        fallback: null);
     final notificationsFuture = _safe(
         () => _apiClient.fetchNotifications(distId, forceRefresh: forceRefresh),
         fallback: const <Map<String, dynamic>>[]);
@@ -920,6 +924,7 @@ class MonitorRepository extends ChangeNotifier {
     final stats = await statsFuture;
     final rawSalesmen = await salesmenFuture;
     final rawProducts = await productsFuture;
+    final rawCustomers = await customersFuture;
     final rawNotifications = await notificationsFuture;
     final collectionData = await collectionsFuture;
     final rawFullOrders = await fullOrdersFuture;
@@ -1221,14 +1226,27 @@ class MonitorRepository extends ChangeNotifier {
       );
     }
 
+    DateTime? latestCustomerUpdate;
+    if (rawCustomers != null) {
+      for (final c in rawCustomers) {
+        final dt = parseFlexDate(c['updated_at'] ?? c['created_at']);
+        if (dt != null &&
+            (latestCustomerUpdate == null || dt.isAfter(latestCustomerUpdate))) {
+          latestCustomerUpdate = dt;
+        }
+      }
+    }
+
     final enrichedBase = dist.copyWith(
       salesmenCount: parseInt(summary['total_salesmen'], salesmen.length),
       activeSalesmenCount: salesmen
           .where((s) =>
               s.isActive && s.regularity != SalesmanRegularity.idle)
           .length,
-      customersCount: parseInt(summary['total_customers'],
-          customerSync.records.length),
+      customersCount: parseInt(
+        summary['total_customers'],
+        rawCustomers?.length ?? customerSync.records.length,
+      ),
       productsCount: parseInt(summary['total_products'], products.length),
       lowStockCount: lowStockCount,
       outOfStockCount: outOfStockCount,
@@ -1242,6 +1260,7 @@ class MonitorRepository extends ChangeNotifier {
       ordersByStatus: ordersByStatus,
       lastStockUpdate: latestStockUpdate,
       lastStockUpdatedBy: latestStockUpdatedBy,
+      lastCustomerSync: latestCustomerUpdate,
       lastOrderAt: lastOrderAt,
       lastOrderDownloadAt: lastDownloadAt,
       lastCollectionAt: lastCollectionAt,
@@ -1420,12 +1439,32 @@ class MonitorRepository extends ChangeNotifier {
       );
     }
 
+    final uploadReport = UploadDiagnosticsAnalyzer.analyze(
+      distributorId: distId,
+      distributorName: dist.name,
+      usageTier: enrichedBase.usageTier,
+      totalOrders: enrichedBase.totalOrders,
+      todayOrders: enrichedBase.todayOrders,
+      activeSalesmenCount: enrichedBase.activeSalesmenCount,
+      lastActivityAt: enrichedBase.lastActivityAt,
+      rawProducts: rawProducts ?? const [],
+      rawCustomers: rawCustomers ?? const [],
+      now: now,
+    );
+    errors.addAll(uploadReport.findings);
+
     final enrichedDist = enrichedBase.copyWith(
       errorCount: errors.length,
-      syncHealthy: productSync.ok && customerSync.ok,
+      syncHealthy: productSync.ok &&
+          customerSync.ok &&
+          uploadReport.totalIssueCount == 0,
       syncIssueSummary: !productSync.ok
           ? productSync.error
-          : (!customerSync.ok ? customerSync.error : null),
+          : (!customerSync.ok
+              ? customerSync.error
+              : (uploadReport.findings.isNotEmpty
+                  ? uploadReport.findings.first.summary
+                  : null)),
     );
 
     // Load Delivery adoption & Mas_Delivery load records
@@ -1532,14 +1571,20 @@ class MonitorRepository extends ChangeNotifier {
       stockUpdatedBy: latestStockUpdatedBy,
       productsUpdatedInLatestBatch: latestBatchCount,
       totalProducts: products.length,
-      totalCustomers: parseInt(summary['total_customers'],
-          customerSync.records.length),
+      lastCustomerImport: latestCustomerUpdate,
+      totalCustomers: parseInt(
+        summary['total_customers'],
+        rawCustomers?.length ?? customerSync.records.length,
+      ),
       lastOrderDownload: lastDownloadAt,
       pendingDownloadOrders: pendingCount,
       productSyncStateOk: productSync.ok,
       productSyncStateMessage: productSync.error,
       customerSyncStateOk: customerSync.ok,
       customerSyncStateMessage: customerSync.error,
+      productUploadIssueCount: uploadReport.productIssueCount,
+      stockUploadIssueCount: uploadReport.stockIssueCount,
+      partyUploadIssueCount: uploadReport.partyIssueCount,
     );
 
     return _DistributorBundle(
@@ -1568,7 +1613,9 @@ class MonitorRepository extends ChangeNotifier {
   SyncStateResult _validateProductSyncLocally(
       List<Map<String, dynamic>> rawProducts) {
     final seen = <String>{};
-    final numericPattern = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
+    final threePart =
+        RegExp(r'^(.+)_([0-9]+(?:\.[0-9]+)?)_([0-9]+(?:\.[0-9]+)?)$');
+    final twoPart = RegExp(r'^(.+)_([0-9]+(?:\.[0-9]+)?)$');
     for (final row in rawProducts) {
       final sku = (row['sku'] ?? '').toString().trim();
       final sysCompCode = (row['sysCompCode'] ?? '').toString().trim();
@@ -1581,16 +1628,16 @@ class MonitorRepository extends ChangeNotifier {
           sysCompCode: sysCompCode,
         );
       }
-      final parts = sku.split('_');
       final mrp = parseDouble(row['mrp'], double.nan);
-      final validFormat = (parts.length == 2 || parts.length == 3) &&
-          parts[0].isNotEmpty &&
-          numericPattern.hasMatch(parts[1]) &&
-          (parts.length == 2 || numericPattern.hasMatch(parts[2])) &&
+      final m3 = threePart.firstMatch(sku);
+      final m2 = m3 == null ? twoPart.firstMatch(sku) : null;
+      final skuMrpStr = m3?.group(2) ?? m2?.group(2);
+      final skuMrp = skuMrpStr != null ? double.tryParse(skuMrpStr) : null;
+      final validFormat = (m3 != null || m2 != null) &&
           mrp.isFinite &&
           mrp >= 0 &&
-          (double.tryParse(parts[1]) != null &&
-              (double.parse(parts[1]) - mrp).abs() <= 0.0000001);
+          skuMrp != null &&
+          (skuMrp - mrp).abs() <= 0.001;
       if (!validFormat) {
         return SyncStateResult(
           ok: false,
@@ -1610,7 +1657,7 @@ class MonitorRepository extends ChangeNotifier {
           sysCompCode: sysCompCode,
         );
       }
-      final rawStock = row['stockQuantity'] ?? row['stock'];
+      final rawStock = row['stock'] ?? row['stockQuantity'];
       if (rawStock == null ||
           rawStock.toString().trim().isEmpty ||
           double.tryParse(rawStock.toString()) == null) {
@@ -1624,6 +1671,189 @@ class MonitorRepository extends ChangeNotifier {
       }
     }
     return const SyncStateResult(ok: true, statusCode: 200);
+  }
+
+  /// Runs a fresh live Product, Stock, and Party Upload audit for a single
+  /// distributor (including live `/api/import/sync-state` probes) and updates
+  /// the current snapshot immediately.
+  Future<UploadDiagnosticsReport?> runDistributorUploadAudit(
+    String distributorId,
+  ) async {
+    if (_isDemoMode || _snapshot == null || distributorId.isEmpty) return null;
+    final snap = _snapshot!;
+    final dist = snap.distributors
+        .where((d) => d.distributorId == distributorId)
+        .firstOrNull;
+    if (dist == null) return null;
+
+    final rawProductsFuture = _safe<List<Map<String, dynamic>>>(
+      () => _apiClient.fetchProducts(distributorId, forceRefresh: true),
+      fallback: const [],
+    );
+    final rawCustomersFuture = _safe<List<Map<String, dynamic>>>(
+      () => _apiClient.fetchCustomers(distributorId, forceRefresh: true),
+      fallback: const [],
+    );
+    final prodStateFuture =
+        _apiClient.checkImportSyncState(distributorId, type: 'products');
+    final custStateFuture =
+        _apiClient.checkImportSyncState(distributorId, type: 'customers');
+
+    final rawProducts = await rawProductsFuture;
+    final rawCustomers = await rawCustomersFuture;
+    final prodState = await prodStateFuture;
+    final custState = await custStateFuture;
+
+    final report = UploadDiagnosticsAnalyzer.analyze(
+      distributorId: distributorId,
+      distributorName: dist.name,
+      usageTier: dist.usageTier,
+      totalOrders: dist.totalOrders,
+      todayOrders: dist.todayOrders,
+      activeSalesmenCount: dist.activeSalesmenCount,
+      lastActivityAt: dist.lastActivityAt,
+      rawProducts: rawProducts,
+      rawCustomers: rawCustomers,
+    );
+
+    final liveFindings = <MonitorErrorRecord>[
+      ...report.findings,
+      if (!prodState.ok)
+        MonitorErrorRecord(
+          id: 'err_prod_sync_$distributorId',
+          code: 'ERR-SYNC-${prodState.statusCode}',
+          title: 'Product / Stock Sync Blocker (${dist.name})',
+          summary: prodState.error ?? 'Product sync-state check failed',
+          severity: ErrorSeverity.critical,
+          category: ErrorCategory.desktopSync,
+          detectedAt: DateTime.now(),
+          distributorId: distributorId,
+          distributorName: dist.name,
+          distributorUsageTier: dist.usageTier,
+          distributorTotalOrders: dist.totalOrders,
+          distributorTodayOrders: dist.todayOrders,
+          distributorActiveSalesmen: dist.activeSalesmenCount,
+          distributorLastActiveAt: dist.lastActivityAt,
+          sku: prodState.code,
+          endpoint:
+              '/api/import/sync-state?distributorId=$distributorId&type=products',
+          httpStatus: prodState.statusCode,
+          rootCause:
+              'Live /api/import/sync-state check returned ${prodState.statusCode}.',
+          resolutionSteps: const [
+            'Resolve the reported SKU/company issue and re-run Desktop ERP sync.',
+          ],
+          technicalContext: {
+            'uploadType': 'product',
+            'statusCode': prodState.statusCode,
+            'error': prodState.error,
+            'code': prodState.code,
+          },
+        ),
+      if (!custState.ok)
+        MonitorErrorRecord(
+          id: 'err_cust_sync_$distributorId',
+          code: 'ERR-CUST-SYNC-${custState.statusCode}',
+          title: 'Party Sync Blocker (${dist.name})',
+          summary: custState.error ?? 'Customer sync-state check failed',
+          severity: ErrorSeverity.warning,
+          category: ErrorCategory.desktopSync,
+          detectedAt: DateTime.now(),
+          distributorId: distributorId,
+          distributorName: dist.name,
+          distributorUsageTier: dist.usageTier,
+          distributorTotalOrders: dist.totalOrders,
+          distributorTodayOrders: dist.todayOrders,
+          distributorActiveSalesmen: dist.activeSalesmenCount,
+          distributorLastActiveAt: dist.lastActivityAt,
+          endpoint:
+              '/api/import/sync-state?distributorId=$distributorId&type=customers',
+          httpStatus: custState.statusCode,
+          rootCause:
+              'Live /api/import/sync-state?type=customers returned ${custState.statusCode}.',
+          resolutionSteps: const [
+            'Check missing Customer Code in Party Master and re-upload.',
+          ],
+          technicalContext: {
+            'uploadType': 'party',
+            'statusCode': custState.statusCode,
+            'error': custState.error,
+          },
+        ),
+    ];
+
+    const uploadPrefixes = {
+      'err_prod_',
+      'err_stk_',
+      'err_party_',
+      'err_cust_sync_',
+    };
+    final keptErrors = snap.errors.where((e) {
+      if (e.distributorId != distributorId) return true;
+      return !uploadPrefixes.any((p) => e.id.startsWith(p));
+    }).toList();
+    final updatedErrors = [
+      ...keptErrors,
+      ...liveFindings.map(
+        (e) => e.copyWith(isResolved: _resolvedErrorIds.contains(e.id)),
+      ),
+    ];
+
+    final updatedSummaries = snap.syncSummaries.map((s) {
+      if (s.distributorId != distributorId) return s;
+      return SyncDistributorSummary(
+        distributorId: s.distributorId,
+        distributorName: s.distributorName,
+        lastStockUpdate: s.lastStockUpdate,
+        stockUpdatedBy: s.stockUpdatedBy,
+        productsUpdatedInLatestBatch: s.productsUpdatedInLatestBatch,
+        totalProducts: rawProducts.length,
+        lastCustomerImport: s.lastCustomerImport,
+        totalCustomers: rawCustomers.length,
+        lastOrderDownload: s.lastOrderDownload,
+        pendingDownloadOrders: s.pendingDownloadOrders,
+        productSyncStateOk: prodState.ok,
+        productSyncStateMessage: prodState.error,
+        customerSyncStateOk: custState.ok,
+        customerSyncStateMessage: custState.error,
+        productUploadIssueCount: report.productIssueCount,
+        stockUploadIssueCount: report.stockIssueCount,
+        partyUploadIssueCount: report.partyIssueCount,
+      );
+    }).toList();
+
+    final freshProducts = rawProducts
+        .map((j) => ProductStockRecord.fromJson(
+              j,
+              distributorId: distributorId,
+              distributorName: dist.name,
+            ))
+        .toList();
+    final mergedProducts = [
+      ...snap.products.where((p) => p.distributorId != distributorId),
+      ...freshProducts,
+    ];
+
+    _snapshot = MonitorSnapshot(
+      isDemoMode: snap.isDemoMode,
+      backendHealthy: snap.backendHealthy,
+      healthLatencyMs: snap.healthLatencyMs,
+      serverUrl: snap.serverUrl,
+      fetchedAt: DateTime.now(),
+      distributors: snap.distributors,
+      salesmen: snap.salesmen,
+      orders: snap.orders,
+      products: mergedProducts,
+      activities: snap.activities,
+      syncSummaries: updatedSummaries,
+      errors: updatedErrors,
+      loadDeliveries: snap.loadDeliveries,
+      loadAdoptionSummaries: snap.loadAdoptionSummaries,
+      authenticatedDistributorTokens: snap.authenticatedDistributorTokens,
+    );
+    await _persistSnapshotCache(_snapshot!);
+    notifyListeners();
+    return report;
   }
 
   /// Refreshes products for a single distributor on demand and updates the

@@ -11,6 +11,7 @@ import 'package:total_solution_monitor/data/services/monitor_api_client.dart';
 import 'package:total_solution_monitor/data/services/monitor_cache.dart';
 import 'package:total_solution_monitor/data/services/snapshot_serializer.dart';
 import 'package:total_solution_monitor/data/services/support_actions.dart';
+import 'package:total_solution_monitor/data/services/upload_diagnostics.dart';
 import 'package:total_solution_monitor/main.dart';
 import 'package:total_solution_monitor/ui/core/app_theme.dart';
 import 'package:total_solution_monitor/ui/features/errors/error_details_screen.dart';
@@ -1354,6 +1355,151 @@ void main() {
       expect(d2Products.first.stock, 1189);
       final d2Record = repo.snapshot!.distributors.firstWhere((d) => d.distributorId == 'D2');
       expect(d2Record.productsCount, 1);
+    });
+
+    test('UploadDiagnosticsAnalyzer & runDistributorUploadAudit surface Product, Stock, and Party upload errors',
+        () async {
+      final report = UploadDiagnosticsAnalyzer.analyze(
+        distributorId: 'D1',
+        distributorName: 'Balaji Traders',
+        usageTier: DistributorUsageTier.active,
+        totalOrders: 20,
+        todayOrders: 3,
+        activeSalesmenCount: 2,
+        lastActivityAt: DateTime.now(),
+        rawProducts: [
+          // Ghost decimal duplicate + stock vs stockQuantity mismatch
+          {
+            'sku': 'P101_10_8.5',
+            'sysCompCode': 'C1',
+            'mrp': 10,
+            'price': 8.5,
+            'stock': 1189,
+            'stockQuantity': 1239,
+          },
+          {
+            'sku': 'P101_10.00_8.50',
+            'sysCompCode': 'C1',
+            'mrp': 10,
+            'price': 8.5,
+            'stock': 0,
+            'stockQuantity': 0,
+          },
+          // Missing sysCompCode
+          {
+            'sku': 'MANUAL1',
+            'sysCompCode': '',
+            'mrp': 20,
+            'price': 18,
+            'stock': 5,
+            'stockQuantity': 5,
+          },
+        ],
+        rawCustomers: [
+          {
+            'customer_id': 'C001',
+            'name': 'Ramesh Store',
+            'area': '',
+            'route': '',
+            'sysCompCode': '',
+            'customerCompanyKey': 'C001_1',
+            'customer_company_key': '',
+          },
+          {
+            'customer_id': 'GK0001',
+            'name': 'New Mobile Shop',
+            'area': 'Market',
+            'route': 'R1',
+            'sysCompCode': 'C1',
+            'created_by': 'salesman',
+          },
+        ],
+      );
+
+      expect(report.productIssueCount, greaterThanOrEqualTo(3));
+      expect(report.stockIssueCount, greaterThanOrEqualTo(1));
+      expect(report.partyIssueCount, greaterThanOrEqualTo(3));
+      expect(report.findings.any((f) => f.code == 'ERR-PROD-COMP'), isTrue);
+      expect(report.findings.any((f) => f.code == 'ERR-PROD-GHOST'), isTrue);
+      expect(report.findings.any((f) => f.code == 'ERR-STK-SPLIT'), isTrue);
+      expect(report.findings.any((f) => f.code == 'ERR-PARTY-AREA'), isTrue);
+      expect(report.findings.any((f) => f.code == 'ERR-PARTY-KEY'), isTrue);
+      expect(report.findings.any((f) => f.code == 'ERR-PARTY-MOBILE'), isTrue);
+
+      final mockClient = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/health') {
+          return http.Response(json.encode({'status': 'OK', 'mongodb': true}), 200);
+        }
+        if (path == '/api/distributors') {
+          return http.Response(
+            json.encode([
+              {'_id': 'd1', 'distributor_id': 'D1', 'name': 'Balaji Traders'},
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/products/D1') {
+          return http.Response(
+            json.encode([
+              {
+                '_id': 'p1',
+                'distributorId': 'D1',
+                'productName': 'Chikki',
+                'sku': '20_10.00_7.14',
+                'sysCompCode': '1',
+                'mrp': 10,
+                'price': 7.14,
+                'stock': 1189,
+                'stockQuantity': 1239,
+              },
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/customers/D1') {
+          return http.Response(
+            json.encode([
+              {
+                '_id': 'c1',
+                'customer_id': 'CUST1',
+                'name': 'Sai Medical',
+                'area': '',
+                'route': 'East',
+                'sysCompCode': '1',
+              },
+            ]),
+            200,
+          );
+        }
+        if (path == '/api/import/sync-state') {
+          return http.Response(json.encode({'success': true, 'records': []}), 200);
+        }
+        if (path.startsWith('/api/dashboard/stats/')) {
+          return http.Response(json.encode({'summary': {}, 'recent_orders': []}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final repo = MonitorRepository(
+        apiClient: MonitorApiClient(
+          baseUrl: 'http://localhost:3000/api',
+          httpClient: mockClient,
+        ),
+      );
+      await repo.connectLiveMonitor();
+      final liveReport = await repo.runDistributorUploadAudit('D1');
+      expect(liveReport, isNotNull);
+      expect(liveReport!.stockIssueCount, 1);
+      expect(liveReport.partyIssueCount, 1);
+      expect(
+        repo.snapshot!.errors.any((e) => e.code == 'ERR-STK-SPLIT'),
+        isTrue,
+      );
+      expect(
+        repo.snapshot!.errors.any((e) => e.code == 'ERR-PARTY-AREA'),
+        isTrue,
+      );
     });
   });
 }

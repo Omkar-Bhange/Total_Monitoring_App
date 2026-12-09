@@ -29,6 +29,7 @@ class _ErrorCenterScreenState extends State<ErrorCenterScreen> {
   final _debouncer = SearchDebouncer();
   String _query = '';
   ErrorCategory? _categoryFilter;
+  String? _uploadTypeFilter;
   bool _activeOnly = true;
   bool _showResolved = false;
   int _visibleLimit = _pageSize;
@@ -72,6 +73,10 @@ class _ErrorCenterScreenState extends State<ErrorCenterScreen> {
       if (_activeOnly && !e.isActiveAccount) return false;
       if (!_showResolved && e.isResolved) return false;
       if (_categoryFilter != null && e.category != _categoryFilter) {
+        return false;
+      }
+      if (_uploadTypeFilter != null &&
+          e.technicalContext['uploadType']?.toString() != _uploadTypeFilter) {
         return false;
       }
       if (_query.isNotEmpty) {
@@ -247,9 +252,44 @@ class _ErrorCenterScreenState extends State<ErrorCenterScreen> {
                       children: [
                         PillFilterChip(
                           label: 'All (${filtered.length})',
-                          selected: _categoryFilter == null,
+                          selected: _categoryFilter == null &&
+                              _uploadTypeFilter == null,
                           onTap: () => setState(() {
                             _categoryFilter = null;
+                            _uploadTypeFilter = null;
+                            _visibleLimit = _pageSize;
+                          }),
+                        ),
+                        const SizedBox(width: 6),
+                        PillFilterChip(
+                          label: 'Product Upload',
+                          selected: _uploadTypeFilter == 'product',
+                          onTap: () => setState(() {
+                            _categoryFilter = null;
+                            _uploadTypeFilter =
+                                _uploadTypeFilter == 'product' ? null : 'product';
+                            _visibleLimit = _pageSize;
+                          }),
+                        ),
+                        const SizedBox(width: 6),
+                        PillFilterChip(
+                          label: 'Stock Upload',
+                          selected: _uploadTypeFilter == 'stock',
+                          onTap: () => setState(() {
+                            _categoryFilter = null;
+                            _uploadTypeFilter =
+                                _uploadTypeFilter == 'stock' ? null : 'stock';
+                            _visibleLimit = _pageSize;
+                          }),
+                        ),
+                        const SizedBox(width: 6),
+                        PillFilterChip(
+                          label: 'Party Upload',
+                          selected: _uploadTypeFilter == 'party',
+                          onTap: () => setState(() {
+                            _categoryFilter = null;
+                            _uploadTypeFilter =
+                                _uploadTypeFilter == 'party' ? null : 'party';
                             _visibleLimit = _pageSize;
                           }),
                         ),

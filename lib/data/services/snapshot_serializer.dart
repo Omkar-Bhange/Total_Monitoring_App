@@ -388,6 +388,9 @@ class SnapshotSerializer {
         'productSyncStateMessage': s.productSyncStateMessage,
         'customerSyncStateOk': s.customerSyncStateOk,
         'customerSyncStateMessage': s.customerSyncStateMessage,
+        'productUploadIssueCount': s.productUploadIssueCount,
+        'stockUploadIssueCount': s.stockUploadIssueCount,
+        'partyUploadIssueCount': s.partyUploadIssueCount,
       };
 
   static SyncDistributorSummary _syncFromJson(Map<String, dynamic> j) =>
@@ -407,6 +410,9 @@ class SnapshotSerializer {
         productSyncStateMessage: j['productSyncStateMessage']?.toString(),
         customerSyncStateOk: j['customerSyncStateOk'] != false,
         customerSyncStateMessage: j['customerSyncStateMessage']?.toString(),
+        productUploadIssueCount: parseInt(j['productUploadIssueCount']),
+        stockUploadIssueCount: parseInt(j['stockUploadIssueCount']),
+        partyUploadIssueCount: parseInt(j['partyUploadIssueCount']),
       );
 
   static Map<String, dynamic> _errorToJson(MonitorErrorRecord e) => {

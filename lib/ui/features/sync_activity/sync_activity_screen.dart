@@ -495,6 +495,46 @@ class _SyncStatusCard extends StatelessWidget {
             value:
                 '${Formatters.dateTime(summary.lastOrderDownload)} (${summary.pendingDownloadOrders} pending download)',
           ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              StatusPill(
+                label: summary.productUploadIssueCount == 0
+                    ? 'Product OK'
+                    : '${summary.productUploadIssueCount} Product',
+                color: summary.productUploadIssueCount == 0
+                    ? AppColors.green
+                    : AppColors.red,
+                backgroundColor: summary.productUploadIssueCount == 0
+                    ? AppColors.greenTint
+                    : AppColors.redTint,
+              ),
+              StatusPill(
+                label: summary.stockUploadIssueCount == 0
+                    ? 'Stock OK'
+                    : '${summary.stockUploadIssueCount} Stock',
+                color: summary.stockUploadIssueCount == 0
+                    ? AppColors.green
+                    : AppColors.amber,
+                backgroundColor: summary.stockUploadIssueCount == 0
+                    ? AppColors.greenTint
+                    : AppColors.amberTint,
+              ),
+              StatusPill(
+                label: summary.partyUploadIssueCount == 0
+                    ? 'Party OK'
+                    : '${summary.partyUploadIssueCount} Party',
+                color: summary.partyUploadIssueCount == 0
+                    ? AppColors.green
+                    : AppColors.amber,
+                backgroundColor: summary.partyUploadIssueCount == 0
+                    ? AppColors.greenTint
+                    : AppColors.amberTint,
+              ),
+            ],
+          ),
           if (!summary.productSyncStateOk &&
               summary.productSyncStateMessage != null) ...[
             const SizedBox(height: 10),
